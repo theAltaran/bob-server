@@ -25,6 +25,6 @@ async def test_a_box_that_does_not_match_says_so(desk, told, version):  # noqa: 
     await until(lambda: any(b.version for b in buddy.hub.boxes))
     box.send(b"", 9)
     account = body((await request(port, "GET", "/account"))[1])
-    assert account["version"] == VERSION and account["keys"][0]["version"] == version
+    assert account["version"] == VERSION and account["boxes"][0]["version"] == version
     await until(lambda: version == VERSION or any("update me" in t.get("note", "") for t in box.told))
     assert version != VERSION or not any(t.get("note") for t in box.told)

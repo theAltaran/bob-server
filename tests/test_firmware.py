@@ -1,22 +1,26 @@
 import asyncio
+import re
 
 import pytest
-from test_accounts import body
+from test_accounts import add, body, make_key
 from test_app import request, site, until  # noqa: F401
 
 from buddy import VERSION, firmware
 
 pytest.importorskip("numpy")
-from test_box import desk  # noqa: E402, F401
+from test_box import desk, dial  # noqa: E402, F401
 
-BOARD = "freenove_esp32-s3_black_3-5in"
+BOARD, SMALL = "freenove_esp32-s3_black_3-5in", "freenove_esp32-s3_black_2-8in"
 
 
 def test_the_programs_are_this_version():
     folder = firmware._FOLDER / VERSION
-    assert sorted(f.name for f in folder.iterdir()) == [f"boB-{VERSION}-{BOARD}-{kind}.bin" for kind in ("full-0x0", "update-0xe000")]
-    whole = (folder / f"boB-{VERSION}-{BOARD}-full-0x0.bin").read_bytes()
-    assert firmware.program(BOARD) == whole[0x10000:]  # or run box/tools/release.sh
+    assert sorted(f.name for f in folder.iterdir()) == [f"boB-{VERSION}-{board}-{kind}.bin" for board in sorted(firmware.MODELS) for kind in ("full-0x0", "update-0xe000")]
+    for board in firmware.MODELS:  # or run box/tools/release.sh
+        assert firmware.program(board) == (folder / f"boB-{VERSION}-{board}-full-0x0.bin").read_bytes()[0x10000:]
+    assert firmware.program(BOARD) != firmware.program(SMALL)
+    ini = (firmware._FOLDER.parent / "box/platformio.ini").read_text()
+    assert set(re.findall(r"^\[env:(.+)\]", ini, re.M)) == set(firmware.MODELS)
 
 
 def test_only_the_right_program(tmp_path, monkeypatch):
@@ -33,17 +37,30 @@ def hello(version, model=BOARD, updates=b"true"):
     return b'{"t":"hello","model":"%s","version":"%s","updates":%s}' % (model.encode(), version.encode(), updates)
 
 
-async def test_a_box_is_updated_only_after_a_tap(desk):  # noqa: F811
+async def boxes(port, headers=None):
+    return body((await request(port, "GET", "/account", headers=headers))[1])["boxes"]
+
+
+@pytest.mark.parametrize("board", [BOARD, SMALL])
+async def test_a_box_is_updated_only_after_a_tap(desk, board):  # noqa: F811
     buddy, port, box = desk
-    box.send(hello("0.6.9"), 1)
+    box.send(hello("0.7.4", board), 1)
+    await until(lambda: buddy.hub.boxes_known())
+    box.send(b'{"t":"update"}', 1)  # not sent to it yet
+    await asyncio.sleep(0.2)
+    assert not any(t["t"] in ("offer", "update") for t in box.told)
+    known = (await boxes(port))[0]
+    assert (known["update"], known["version"], known["model"], known["on"]) == ("ready", "0.7.4", firmware.MODELS[board], True)
+    assert (await request(port, "POST", "/boxes/send", {"id": known["id"]}))[0] == 200
     await until(lambda: any(t["t"] == "offer" for t in box.told))
     assert [t["version"] for t in box.told if t["t"] == "offer"] == [VERSION]
-    assert body((await request(port, "GET", "/account"))[1])["keys"][0]["updates"] is True
+    assert (await boxes(port))[0]["update"] == "asking"
     await asyncio.sleep(0.3)
     assert box.program == b""
     box.send(b'{"t":"update"}', 1)
-    whole = firmware.program(BOARD)
+    whole = firmware.program(board)
     await until(lambda: len(box.program) >= len(whole))
+    assert (await boxes(port))[0]["update"] == "updating" and [t["model"] for t in box.told if t["t"] == "update"] == [board]
     assert box.program == whole and [t["size"] for t in box.told if t["t"] == "update"] == [len(whole)]
     box.send(b'{"t":"update"}', 1)  # twice doesn't send it twice
     buddy.broadcast("msg", buddy.store.add_message("alarm", "Tea."))  # waits until it's done
@@ -56,7 +73,40 @@ async def test_a_box_is_updated_only_after_a_tap(desk):  # noqa: F811
 @pytest.mark.parametrize("said", [hello(VERSION), hello("0.6", updates=b"false"), hello("0.6.9", "toaster"), hello("0.6.9", "../x")])
 async def test_no_offer(desk, said):  # noqa: F811
     buddy, port, box = desk
+    buddy.hub.fleet.send(None)
     box.send(said, 1)
     box.send(b'{"t":"update"}', 1)
     await asyncio.sleep(0.4)
     assert not any(t["t"] in ("offer", "update") for t in box.told) and box.program == b"" and not box.closed
+
+
+async def test_one_box_first_and_then_the_rest(desk):  # noqa: F811
+    buddy, port, box = desk
+    offers = lambda b: [t["version"] for t in b.told if t["t"] == "offer"]
+    sam_id, sam = await add(port, "Sam", ["devices"])
+    other = await dial(port, await make_key(port, headers=sam))
+    box.send(hello("0.7.4"), 1)
+    other.send(hello("0.7.4", SMALL), 1)
+    await until(lambda: len(buddy.hub.boxes_known()) == 2)
+    mine, theirs = await boxes(port)
+    assert (mine["owner"], theirs["owner"]) == ("Al", "Sam")
+    assert [b["id"] for b in await boxes(port, sam)] == [theirs["id"]]  # not an admin: only their own
+    for data in ({"id": theirs["id"]}, {"all": True}):
+        assert (await request(port, "POST", "/boxes/send", data, headers=sam))[0] == 403
+    assert (await request(port, "POST", "/boxes/send", {"id": 999}))[0] == 404
+    assert (await request(port, "POST", "/boxes/send", {"id": mine["id"]}))[0] == 200
+    await until(lambda: offers(box))
+    await asyncio.sleep(0.2)
+    assert offers(other) == []
+    other.writer.close()  # off while it's sent to all: asked when it's back
+    await until(lambda: len(buddy.hub.boxes) == 1)
+    assert (await request(port, "POST", "/boxes/send", {"all": True}))[0] == 200
+    assert [b["update"] for b in await boxes(port)] == ["asking", "queued"]
+    third = await dial(port, await make_key(port, headers=sam))  # never seen before
+    third.send(hello("0.7.4", SMALL), 1)
+    await until(lambda: offers(third))
+    assert offers(box) == [VERSION]  # asked once
+    third.writer.close()
+    await until(lambda: len(buddy.hub.boxes) == 1)
+    assert (await request(port, "POST", "/people/delete", {"id": sam_id}))[0] == 200
+    assert [b["id"] for b in await boxes(port)] == [mine["id"]]

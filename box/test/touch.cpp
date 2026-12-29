@@ -39,5 +39,21 @@ int main() {
   chip.finger(-1, 0, 0); check(!poll(), "let go");
   chip.finger(3, 300, 470); check(poll() && x == 300 && y == 470, "touched again, as another finger");
   chip.broken = true; check(!poll(), "no answer counts as not touched");
+
+  uint8_t regs[256] = {};
+  bool there = false;
+  TouchFT6336 small, none;
+  auto read = [&](int at, uint8_t* to, int size) { if (there) memcpy(to, regs + at, size); return there; };
+  auto look = [&] { return small.poll(read, x, y); };
+  check(!look() && !small.points, "2.8: waits while the chip starts");
+  there = true; regs[0xA8] = 0x11;
+  check(!look() && small.points == 2, "2.8: nobody touching");
+  regs[2] = 1; regs[3] = 0x80; regs[4] = 200; regs[5] = 1; regs[6] = 44;
+  check(look() && x == 200 && y == 300, "2.8: touched");
+  regs[2] = 0; check(!look(), "2.8: let go");
+  regs[2] = 0xFF; check(!look(), "2.8: nonsense counts as not touched");
+  there = false;
+  for (int i = 0; i < 200; i++) none.poll(read, x, y);
+  there = true; check(!none.poll(read, x, y) && !none.points, "2.8: gives up on a board without touch");
   return bad;
 }

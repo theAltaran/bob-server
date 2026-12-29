@@ -4,7 +4,7 @@ import pytest
 from test_accounts import body, make_key
 from test_app import request, site, until  # noqa: F401
 
-from buddy import battery
+from buddy import VERSION, battery
 
 np = pytest.importorskip("numpy")
 from test_box import desk, speak  # noqa: E402, F401
@@ -45,14 +45,16 @@ async def test_a_box_reports_and_shows_it(desk, monkeypatch):  # noqa: F811
     buddy, port, box = desk
     monkeypatch.setattr(buddy.hub.ears, "hear", lambda samples: ("How's your battery?", True), raising=False)
     account = lambda: request(port, "GET", "/account")
-    assert body((await account())[1])["keys"][0]["battery"] is None
+    box.send(b'{"t":"hello","version":"%s"}' % VERSION.encode(), 1)
+    await until(lambda: buddy.hub.boxes_known())
+    assert body((await account())[1])["boxes"][0]["battery"] is None
     for mv in (b"true", b"-5", b"99999", b'"x"', b"null"):
         box.send(b'{"t":"battery","mv":' + mv + b"}", 1)
     for mv in (3840, 3840, 3500):  # one dip doesn't count
         box.send(b'{"t":"battery","mv":%d}' % mv, 1)
     await until(lambda: len(next(iter(buddy.hub._batteries.values()), [[]])[0]) == 3)
-    got = body((await account())[1])["keys"][0]["battery"]
-    assert (got["percent"], got["volts"], got["on"]) == (50, 3.84, True)
+    got = body((await account())[1])["boxes"][0]
+    assert (got["battery"]["percent"], got["battery"]["volts"], got["on"]) == (50, 3.84, True)
     box.tap()
     await until(lambda: box.states() == ["listening"])
     await speak(box)
@@ -61,10 +63,10 @@ async def test_a_box_reports_and_shows_it(desk, monkeypatch):  # noqa: F811
     box.writer.close()
     for _ in range(50):
         await asyncio.sleep(0.05)
-        got = body((await account())[1])["keys"][0]["battery"]
+        got = body((await account())[1])["boxes"][0]
         if not got["on"]:
             break
-    assert got["percent"] == 50 and not got["on"]
+    assert got["battery"]["percent"] == 50 and not got["on"]
 
 
 async def test_nobody_sees_another_persons(desk):  # noqa: F811

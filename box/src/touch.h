@@ -1,7 +1,8 @@
-// Reading the ST77922's touch half. Nothing here depends on the hardware. read(register, to, size) returns whether it worked.
+// Reading the touch chips. Nothing here depends on the hardware. read(register, to, size) returns whether it worked.
 #pragma once
 #include <stdint.h>
 
+// The 3.5" board: the ST77922's touch half.
 class Touch {
  public:
   int points = 0;  // how many fingers the chip follows. 0: it hasn't answered yet
@@ -26,4 +27,30 @@ class Touch {
     }
     return false;
   }
+};
+
+// The 2.8" board: an FT6336, or nothing on the model without touch.
+class TouchFT6336 {
+ public:
+  int points = 0;
+
+  template <class Read> bool poll(Read read, int& across, int& along) {
+    uint8_t p[5];
+    if (!points) {
+      uint8_t maker = 0;
+      if (tries_ > 150) return false;  // about 5 seconds: there isn't one
+      tries_++;
+      if (!read(0xA8, &maker, 1) || !maker || maker == 0xFF) return false;
+      points = 2;
+    }
+    if (!read(0x02, p, 5)) return false;
+    int fingers = p[0] & 15;
+    if (fingers < 1 || fingers > 2) return false;
+    across = (p[1] & 15) << 8 | p[2];
+    along = (p[3] & 15) << 8 | p[4];
+    return true;
+  }
+
+ private:
+  int tries_ = 0;
 };

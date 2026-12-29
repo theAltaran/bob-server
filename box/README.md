@@ -1,6 +1,7 @@
 # boB's desk box
 
-The program for a Freenove FNK0104N (ESP32-S3, 3.5" touch screen, microphone, speaker). It sends sound and taps to boB's
+The program for Freenove's black ESP32-S3 displays (with microphone and speaker): the 3.5" FNK0104N, and the 2.8" FNK0104B or, without
+touch, FNK0104A. It sends sound and taps to boB's
 server, plays what comes back and draws boB. What he does is decided by `buddy/box.py` on the server, so most changes don't
 need the box reloaded.
 
@@ -18,16 +19,24 @@ The board can't tell when it's plugged in: the level reads high while it is, eve
 **More than one box:** give each its own key in boB's settings. When several hear the same "Hey Bob", the one that hears you loudest
 answers and the others stay quiet. Alarms ring on all of them, and stopping one stops them all.
 
-**Kinds of box.** Each has its own section in `platformio.ini` (3-5in means 3.5", as names can't have dots), and its name is in the flash files' names: never load one kind's
-file onto another. So far there is only `freenove_esp32-s3_black_3-5in` (FNK0104N). Another needs its own pins and screen start-up in place of
-`src/board.cpp`, and its screen size in `src/draw.h`.
+**Kinds of box.** Each has its own section in `platformio.ini` and its own files in a release. Loading one kind's file onto another leaves
+its screen dark, but does no harm: load the right one. (3-5in means 3.5", as names can't have dots.)
+
+| | |
+|---|---|
+| `freenove_esp32-s3_black_3-5in` | FNK0104N |
+| `freenove_esp32-s3_black_2-8in` | FNK0104B, and FNK0104A without touch: there, a short press of BOOT is the tap |
+
+Another kind needs its pins in `src/board.cpp`, its screen's start-up in a file like `src/screen_ili9341.h`, its size in `src/draw.h`, its
+touch chip in `src/touch.h`, and its name in `MODELS` in `buddy/firmware.py`.
 
 **Building** (needs [PlatformIO](https://platformio.org)): `cd box && pio run`. The complete file to load, at address 0x0, is
-`.pio/build/freenove_esp32-s3_black_3-5in/firmware.factory.bin`. `box/tools/release.sh` builds it too, and makes the files for a release. With the box plugged into the same computer, `pio run -t upload` does both.
+`.pio/build/BOARD/firmware.factory.bin`. `box/tools/release.sh` builds it too, and makes the files for a release. With the box plugged into the same computer, `pio run -e BOARD -t upload` does both.
 Loading the complete file erases the box's settings; loading the `update` file from a release at 0xe000, or using `pio run -t upload`, keeps them.
 
 **Version:** the box and the server share one number, shown on the box for a few seconds when it first connects, and on its setup screen.
-If they differ, Settings > Devices says so, and the box asks on its screen whether to update. **Update** loads the server's version over Wi-Fi,
+If they differ, Settings > Devices says so. An admin can send the server's version there, to one box or to all, and then the box asks on its
+screen whether to update. **Update** loads the server's version over Wi-Fi,
 which takes about a minute and keeps the box's settings. **Later** leaves an arrow in the corner to tap when it suits you. Nothing is loaded
 without that tap, or a short press of BOOT, which does the same. The box keeps its old program until the new one has reached boB, and goes back to it if that doesn't happen within 5 minutes.
 A box older than 0.7 has to be updated by USB. A box trusts its server for this, so use an https:// address if others use your network. For a new version, see
@@ -57,8 +66,8 @@ A box older than 0.7 has to be updated by USB. A box trusts its server for this,
 | binary `A`... | sound to play, same format |
 | binary `S`... | part of the scene announced last |
 | binary `F`... | part of the new program |
-| `offer` `version` | the server has another version: ask whether to update |
-| `update` `size` | the new program is coming |
+| `offer` `version` | another version was sent to this box: ask whether to update |
+| `update` `size` `model` | the new program is coming, for this kind of box |
 | `hello` `gain` | connected; microphone gain, 0 to 7 |
 | `face` `face` `caption` | how boB looks |
 | `state` `state` `note` | `idle`, `listening`, `working` or `talking`; something to show for a moment |

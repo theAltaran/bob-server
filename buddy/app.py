@@ -18,13 +18,14 @@ from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
-from buddy import VERSION, battery
+from buddy import VERSION, battery, firmware
 from buddy import ears as hearing
 from buddy import personality
 from buddy import voice as voices
 from buddy import wake as waking
 from buddy.accounts import Accounts, Refused, Who
 from buddy.brain import Brain, BrainError
+from buddy.fleet import Fleet
 from buddy.floor import Floor
 from buddy.home import Home, connected, protected, tidy_address
 from buddy.store import Store
@@ -202,7 +203,7 @@ class Hub:
     def __init__(self, store: Store, make_brain: Callable[[Store], Brain], *, name: str, voice: "voices.Voices | None" = None,
                  ears: "hearing.Ears | None" = None, wake: "waking.Wake | None" = None, domains: tuple[str, ...] = ()) -> None:
         self.accounts = Accounts(store)
-        self.floor = Floor()
+        self.floor, self.fleet = Floor(), Fleet(store)
         self.boxes: set = set()  # the desk boxes connected now
         self._batteries: dict[int, tuple[deque[int], int]] = {}  # by key: the last few millivolts, and when
         self.voice, self.ears, self.wake = voice, ears, wake
@@ -323,7 +324,7 @@ class Hub:
         readings, _ = self._batteries.get(who.key, (deque(maxlen=5), 0))
         readings.append(millivolts)
         self._batteries[who.key] = readings, int(time.time())
-        self.tell_battery(who)
+        self.tell_box(who.key)
 
     def battery(self, key: int) -> dict | None:
         """What a box last said, or None if it never did."""
@@ -333,14 +334,43 @@ class Hub:
         middle = statistics.median(readings)  # talking makes the voltage dip for a moment
         return {"percent": battery.percent(middle), "volts": round(middle / 1000, 2), "at": at, "on": any(b.key == key for b in self.boxes)}
 
-    def box(self, key: int) -> dict:
-        """A connected box's version, "" if it isn't connected or hasn't said, and whether it can be updated from here."""
-        return next(({"version": b.version, "updates": b.updates} for b in self.boxes if b.key == key), {"version": "", "updates": False})
+    # --- the desk boxes themselves ---
 
-    def tell_battery(self, who: Who) -> None:
-        got = self.battery(who.key)
+    def boxes_known(self) -> list[dict]:
+        """What Settings shows of every box. "update" says how it stands with this server's version:
+        "" has it, usb: too old for Wi-Fi, none: no program for this kind, ready: not sent yet, queued: sent, but it's off,
+        asking: the question is on its screen, updating."""
+        live = {b.key: b for b in self.boxes}
+        out = []
+        for row in self.fleet.boxes():
+            box = live.get(row["id"])
+            sent = self.fleet.sent(row["id"])
+            update = ("" if row["version"] == VERSION else "usb" if not row["wifi"] else "none" if not firmware.exists(row["model"])
+                      else "updating" if box and box.updating else "ready" if not sent else "asking" if box else "queued")
+            out.append({"id": row["id"], "user": row["user"], "owner": row["owner"], "name": row["name"], "version": row["version"],
+                        "model": firmware.MODELS.get(row["model"], row["model"] or "Unknown kind"), "on": box is not None,
+                        "battery": self.battery(row["id"]), "update": update})
+        return out
+
+    def tell_box(self, key: int) -> None:
+        """Something about a box changed: show it to whoever's it is, and to the admins."""
+        got = next((b for b in self.boxes_known() if b["id"] == key), None)
         if got:
-            self.web.broadcast(who.user, "battery", {"id": who.key, **got})
+            for user in {got["user"], *(p["id"] for p in self.accounts.people() if p["admin"])}:
+                self.web.broadcast(user, "box", got)
+
+    async def send_update(self, who: Who, key: int | None) -> None:
+        """Let one box, or with None every box, have this server's version. Each still asks on its screen first."""
+        if not who.admin:
+            raise Refused(403, "Only an admin can do that.")
+        if key is not None and not any(b["id"] == key for b in self.fleet.boxes()):
+            raise Refused(404, "I don't know that box.")
+        self.fleet.send(key)
+        for box in list(self.boxes):
+            try:
+                await box.offer()
+            except OSError:
+                pass  # it just went away, and will be asked when it's back
 
     def _levels(self, who: Who) -> list[dict]:
         return [{"name": k["name"], "here": k["id"] == who.key, **got} for k in self.accounts.keys(who) if (got := self.battery(k["id"]))]

@@ -1,7 +1,9 @@
-// The Freenove FNK0104N's hardware: screen, touch, sound chip. Pins are from Freenove's samples for this board.
+// The Freenove ESP32-S3 displays' hardware: screen, touch, sound chip. Which one is set in platformio.ini.
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
+
+#include "draw.h"
 
 namespace board {
 bool begin();  // false if the sound chip doesn't answer
@@ -10,7 +12,8 @@ bool begin();  // false if the sound chip doesn't answer
 void frame_start();
 void frame_send(uint16_t* pixels, int columns);  // changes them. Returns before they're all sent; next call waits
 uint16_t* strip(int which);  // two buffers of STRIP columns to take turns with
-static const int STRIP = 24;
+static const int STRIP = WIDTH == 480 ? 24 : 32;  // must go into the width evenly
+static_assert(WIDTH % STRIP == 0, "strips");
 void turned(bool upside_down);
 bool turned();
 

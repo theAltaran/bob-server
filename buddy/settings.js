@@ -47,7 +47,7 @@ const Settings = (() => {
     const mine = Intl.DateTimeFormat().resolvedOptions().timeZone, zones = new Set([me.timezone, mine, ...(Intl.supportedValuesOf?.("timeZone") || [])]);
     const zone = choice("Time zone, for reminders and the time of day", [...zones].sort().map(z => [z, z.replaceAll("_", " ") + (z === mine ? " (this browser's)" : "")]), me.timezone);
     zone.input.onchange = () => act("/account/timezone", { zone: zone.input.value }, "Time zone changed.");
-    $("setMain").replaceChildren(el("p", "status", `Signed in as ${me.name}${me.admin ? " (admin)" : ""} · boB ${me.version}`), out, zone,
+    $("setMain").replaceChildren(el("p", "status", `Signed in as ${me.name}${me.admin ? " (admin)" : ""} · boB ${me.version} “${me.versionName}”`), out, zone,
       more("Change password", form([old, fresh], "Change password", () =>
         act("/account/password", { old: old.input.value, new: fresh.input.value }, "Password changed. Your other browsers were signed out."))));
   }
@@ -115,24 +115,55 @@ const Settings = (() => {
     }
     $("setHome").replaceChildren(...list);
   }
-  const level = b => !b ? "" : b.percent === null ? "No battery" : b.on ? `Battery about ${b.percent}% (${b.volts.toFixed(2)} V)` : `Off or out of reach. Battery was about ${b.percent}% on ${when(b.at)}`;
-  function battery(b) {  // a box just measured it, or went away
-    const line = $("battery" + b.id);
-    if (line) line.textContent = level(b);
+  // --- desk boxes ---
+  const level = b => !b ? "" : b.percent === null ? "No battery" : `Battery about ${b.percent}% (${b.volts.toFixed(2)} V)`;
+  const standing = b => ({
+    ready: me.admin ? `${me.version} is ready to send` : `${me.version} is out. It comes here once an admin sends it`,
+    asking: `Asking on its screen whether to update to ${me.version}. If the question is gone, tap the arrow in its corner`,
+    queued: `Sent ${me.version}. It will ask on its screen when it's back on`, updating: `Updating to ${me.version}…`,
+    usb: "Too old to update over Wi-Fi. Load it by USB once", none: `There's no ${me.version} for this kind of box`,
+  })[b.update] || "";
+  function about(b) {  // the lines under a box's name
+    const lines = [`${b.model} · version ${b.version}`, b.on ? level(b.battery) : "Off or out of reach" + (b.battery ? `. ${level(b.battery)} on ${when(b.battery.at)}` : ""), standing(b)];
+    return lines.filter(Boolean).map(line => el("small", "", line));
+  }
+  function updates() {  // for admins: try it on one box, then send it to the rest
+    const place = $("boxUpdates"), old = me.boxes.filter(b => b.update);
+    if (!place) return;
+    place.hidden = !me.admin || !old.length;
+    if (place.hidden) return place.replaceChildren();
+    const rows = old.map(b => {
+      const row = el("div", "row"), words = el("div", "");
+      words.append(el("strong", "", b.name + (b.user === me.id ? "" : ` (${b.owner}'s)`)), ...about(b));
+      row.append(words);
+      if (b.update === "ready") row.append(button("Send update", () => act("/boxes/send", { id: b.id }, `Sent. ${b.name} asks on its screen first.`)));
+      return row;
+    });
+    const card = [el("strong", "", `boB ${me.version} for your boxes`), el("small", "", "Try it on one box first, then send it to the rest. Each box asks on its own screen, and changes nothing until someone taps Update there."), ...rows];
+    if (old.some(b => b.update === "ready")) card.push(button("Send to all boxes", () =>
+      confirm(`Send ${me.version} to every box? Each still asks on its screen first. Boxes that are off get it when they're back.`) && act("/boxes/send", { all: true }, "Sent to all boxes.")));
+    place.replaceChildren(...card);
+  }
+  function changed(b) {  // a box connected, went away, updated or measured its battery
+    if (!me || !box.open) return;
+    me.boxes = [...me.boxes.filter(x => x.id !== b.id), b].sort((x, y) => x.id - y.id);
+    $("box" + b.id)?.replaceChildren(...about(b));
+    updates();
   }
   function devices() {
     const may = me.permissions.includes("devices");
-    show("s-devices", may || me.keys.length);
+    show("s-devices", may || me.keys.length || me.boxes.length);
     const list = me.keys.map(k => {
       const item = el("div", "item"), head = el("div", "row"), can = k.permissions.map(p => me.all[p]).join(", ");
       head.append(el("strong", "", k.name), button("Remove", () => confirm(`Remove ${k.name}? Its key stops working right away.`) && act("/account/keys/delete", { id: k.id }, "Removed.")));
       item.append(head, el("small", "", `${can || "Chat only"} · last used ${when(k.seen)}`));
-      if (k.version) item.append(el("small", k.version === me.version ? "" : "bad", k.version === me.version ? `Version ${k.version}` : `Version ${k.version}, but the server is ${me.version}. ` + (k.updates ? "Tap Update on its screen, or the arrow in its corner." : "They need to match, so update the older one.")));
-      const charge = el("small", "", level(k.battery)); charge.id = "battery" + k.id; item.append(charge);
+      const mine = me.boxes.find(b => b.id === k.id), info = el("div", "item-lines"); info.id = "box" + k.id;
+      if (mine) info.append(...about(mine));
+      item.append(info);
       return item;
     });
     if (!list.length) list.push(el("p", "status", "No devices yet."));
-    if (me.keys.some(k => k.battery)) list.push(el("p", "status", "Battery levels are a rough guide. A box can't tell when it's plugged in, and reads high while it is, even with no battery."));
+    if (me.boxes.some(b => b.battery)) list.push(el("p", "status", "Battery levels are a rough guide. A box can't tell when it's plugged in, and reads high while it is, even with no battery."));
     if (may) {
       const name = input("Device name", "text", "off"), can = checks(me.deviceAll);
       list.push(more("Add a device", form([name, ...Object.values(can)], "Make a key", async () => {
@@ -145,7 +176,9 @@ const Settings = (() => {
         $("setDevices").prepend(shown); key.focus();
       })));
     }
+    const news = el("div", "item"); news.id = "boxUpdates"; list.unshift(news);
     $("setDevices").replaceChildren(...list);
+    updates();
   }
   function people() {
     show("s-people", me.people);
@@ -184,5 +217,5 @@ const Settings = (() => {
   $("openSettings").onclick = () => { say(""); open($("s-main")); box.showModal(); load().catch(err => say(err.message, true)); };
   $("closeSettings").onclick = () => box.close();
   box.onclose = () => { $("setDevices").replaceChildren(); $("setHome").replaceChildren(); };  // don't leave a new key or a typed token on the page
-  return { load, battery };
+  return { load, changed };
 })();

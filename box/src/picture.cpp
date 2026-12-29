@@ -7,7 +7,9 @@
 #include "version.h"
 
 static const uint32_t DARK = 0x0a110e, INK = 0xe9f2ed, DIM = 0x93a89f, TOY = 0xf2c572, RED = 0xd8483b;
-static const float SIZE = 1.92f, TOP = 6;  // the page's 250 x 160 picture on a 480 x 320 screen
+static const bool SMALL = WIDTH < 400;
+static constexpr float fit(float big, float small) { return SMALL ? small : big; }  // for a 480 x 320 or a 320 x 240 screen
+static const float SIZE = fit(1.92f, 1.28f), TOP = fit(6, 4);  // the page's 250 x 160 picture
 static const uint32_t MOODS[] = { 0x58c98b, 0xf5b942, 0xf5b942, 0x4fb8e8, 0xa78bfa, 0x6478c8, 0xef6f5e, 0xef6f5e };
 static const char* const NAMES[] = { "content", "happy", "excited", "curious", "thinking", "sleepy", "grumpy", "confused" };
 
@@ -63,7 +65,7 @@ void Picture::message(const char* t, const char* w) { copy(title_, sizeof title_
 
 void Picture::offer(const char* v, bool asking) { copy(offered_, sizeof offered_, v); asking_ = asking && offered_[0]; }
 
-static const float BUTTON_Y = 226, BUTTON_W = 200, BUTTON_H = 66, LATER_X = 30, UPDATE_X = 250;
+static const float BUTTON_Y = fit(226, 168), BUTTON_W = fit(200, 140), BUTTON_H = fit(66, 58), LATER_X = fit(30, 15), UPDATE_X = fit(250, 165);
 
 Picture::Button Picture::button(float x, float y) const {
   if (updating_ >= 0 || message_[0]) return NONE;
@@ -216,7 +218,7 @@ void Picture::words(Canvas& c, const char* s, float bottom, float size, uint32_t
     const char *end = s, *fits = s;
     while (true) {
       while (*end && *end != ' ' && *end != '\n') end++;
-      if (text_width(s, end - s, size) > WIDTH - 36 && fits > s) break;
+      if (text_width(s, end - s, size) > WIDTH - fit(36, 20) && fits > s) break;
       fits = end;
       if (!*end || *end == '\n') break;
       end++;
@@ -236,32 +238,33 @@ void Picture::draw(Canvas& c, const uint8_t* rings) const {
     char title[48], number[8];
     snprintf(title, sizeof title, "Updating to %s", offered_);
     snprintf(number, sizeof number, "%d%%", updating_);
-    words(c, title, 80, 28, mood_, 1);
-    c.round(60, 130, 360, 26, 13, 0x2a3a34);
-    if (updating_) c.round(60, 130, fmaxf(26, 3.6f * updating_), 26, 13, mood_);
-    words(c, number, 194, 24, INK, 1);
-    words(c, "I'll restart by myself when it's done", 260, 21, DIM, 2);
+    words(c, title, fit(80, 60), fit(28, 22), mood_, 1);
+    const float left = fit(60, 30), top = fit(130, 96), wide = WIDTH - 2 * left;
+    c.round(left, top, wide, 26, 13, 0x2a3a34);
+    if (updating_) c.round(left, top, fmaxf(26, wide * updating_ / 100), 26, 13, mood_);
+    words(c, number, fit(194, 154), fit(24, 20), INK, 1);
+    words(c, "I'll restart by myself when it's done", fit(260, 208), fit(21, 15), DIM, 2);
     return;
   }
   if (asking_) {
     char title[48];
     snprintf(title, sizeof title, "boB %s is ready", offered_);
-    words(c, title, 66, 30, mood_, 1);
-    words(c, "This box has " VERSION ". Update it now?", 122, 22, INK, 2);
-    words(c, "It takes about a minute, and I can't hear you until it's done", 184, 18, DIM, 2);
+    words(c, title, fit(66, 46), fit(30, 24), mood_, 1);
+    words(c, "This box has " VERSION ". Update it now?", fit(122, 82), fit(22, 16), INK, 2);
+    words(c, "It takes about a minute, and I can't hear you until it's done", fit(184, 136), fit(18, 14), DIM, 2);
     c.round(LATER_X, BUTTON_Y, BUTTON_W, BUTTON_H, 18, 0x2a3a34);
     c.round(UPDATE_X, BUTTON_Y, BUTTON_W, BUTTON_H, 18, mood_);
-    c.text("Later", 5, { LATER_X + BUTTON_W / 2, BUTTON_Y + 42 }, 24, INK);
-    c.text("Update", 6, { UPDATE_X + BUTTON_W / 2, BUTTON_Y + 42 }, 24, DARK);
+    c.text("Later", 5, { LATER_X + BUTTON_W / 2, BUTTON_Y + fit(42, 36) }, fit(24, 20), INK);
+    c.text("Update", 6, { UPDATE_X + BUTTON_W / 2, BUTTON_Y + fit(42, 36) }, fit(24, 20), DARK);
     return;
   }
   if (message_[0]) {
-    words(c, title_, 52, 28, mood_, 1);
+    words(c, title_, fit(52, 40), fit(28, 21), mood_, 1);
     const char* s = message_;
-    for (float y = 100; *s && y < HEIGHT; y += 30) {
+    for (float y = fit(100, 78); *s && y < HEIGHT; y += fit(30, 25)) {
       const char* end = strchr(s, '\n');
       int n = end ? end - s : strlen(s);
-      c.text(s, n, { WIDTH / 2.f, y }, 20, INK);
+      c.text(s, n, { WIDTH / 2.f, y }, fit(20, 14.5f), INK);
       s += n + (end ? 1 : 0);
     }
     return;
@@ -277,7 +280,7 @@ void Picture::draw(Canvas& c, const uint8_t* rings) const {
   }
 
   const char* say = !online_ ? (offline_[0] ? offline_ : "looking for my brain…") : state_ == LISTENING ? "I'm listening…" : now_ < note_until_ && note_[0] ? note_ : caption_;
-  words(c, say, HEIGHT - 16, 21, INK, 2);
+  words(c, say, HEIGHT - fit(16, 12), fit(21, 17), INK, SMALL && !data_ ? 3 : 2);
 
   if (state_ == LISTENING) {
     float a = .55f + .45f * sinf(now_ / 160.f);
@@ -298,15 +301,17 @@ void Picture::draw(Canvas& c, const uint8_t* rings) const {
     c.line({ WIDTH - 42, 12 }, { WIDTH - 14, 44 }, 4, RED);
   }
   if (now_ < volume_until_) {
-    c.round(90, 18, 300, 14, 7, 0x2a3a34);
-    if (volume_ > 0) c.round(90, 18, fmaxf(14, 300 * volume_ / 100.f), 14, 7, mood_);
+    const float left = fit(90, 60), wide = WIDTH - 2 * left;
+    c.round(left, 18, wide, 14, 7, 0x2a3a34);
+    if (volume_ > 0) c.round(left, 18, fmaxf(14, wide * volume_ / 100), 14, 7, mood_);
   } else if (now_ < battery_until_) {
     char number[8];
+    const float left = WIDTH / 2.f - 68;
     snprintf(number, sizeof number, "%d%%", battery_);
-    c.round(172, 12, 64, 30, 7, DIM);
-    c.round(234, 21, 8, 12, 3, DIM);
-    c.round(175, 15, 58, 24, 5, DARK);
-    if (battery_ > 0) c.round(178, 18, fmaxf(6, 52 * battery_ / 100.f), 18, 3, battery_ <= 20 ? RED : 0x58c98b);
-    c.text(number, strlen(number), { 278, 34 }, 21, INK);
+    c.round(left, 12, 64, 30, 7, DIM);
+    c.round(left + 62, 21, 8, 12, 3, DIM);
+    c.round(left + 3, 15, 58, 24, 5, DARK);
+    if (battery_ > 0) c.round(left + 6, 18, fmaxf(6, 52 * battery_ / 100.f), 18, 3, battery_ <= 20 ? RED : 0x58c98b);
+    c.text(number, strlen(number), { left + 106, 34 }, 21, INK);
   }
 }

@@ -60,7 +60,7 @@ The idle stick figure scenes are in `buddy/show.js`. After changing them, run `n
 **Versions.** The server and the desk box share one version, like 0.6, and must match. For a new one, change it in `buddy/__init__.py` and
 `box/src/version.h` (a test checks they agree), say what changed in [CHANGELOG.md](CHANGELOG.md), and run
 `box/tools/release.sh` to build the box's program. It makes a folder for the version
-in `releases/`, to commit: once the server is updated from it, each box asks on its screen to update too. The newest five versions stay there. Each
+in `releases/`, to commit: once the server is updated from it, send it to a box in Settings > Devices, and that box asks on its screen to update too. The newest five versions stay there. Each
 [release](https://github.com/theAltaran/bob-server/releases) is tagged `v0.6`, with that version's code and the files to load on each kind of box, named
 `boB-VERSION-BOARD-update-0xe000.bin` (keeps the box's settings) and `boB-VERSION-BOARD-full-0x0.bin` (a new box).
 

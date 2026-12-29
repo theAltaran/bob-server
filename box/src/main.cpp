@@ -1,5 +1,6 @@
 // boB on your desk. This only shows, listens and speaks: what boB does is decided by the server (buddy/box.py).
 //
+// Each kind of box is a section in platformio.ini. On one without a touch screen, a short press of BOOT is the tap.
 // Tap: talk to boB, or stop him talking. Hold for a second: microphone off or on. Slide up or down: volume.
 // When boB's server has another version, the screen asks whether to update, and only a tap on Update does it.
 // A short press of BOOT does the same, in case the touch screen doesn't work.
@@ -161,7 +162,10 @@ static void received(Client& c, uint8_t kind, uint8_t* data, size_t size) {
     if (unproven.exchange(false)) esp_ota_mark_app_valid_cancel_rollback();  // it works: keep this program
   }
   else if (t == "offer") tell(OFFER, 0, d["version"] | "");
-  else if (t == "update") update_start(c, d["size"] | 0);
+  else if (t == "update") {
+    if (strcmp(d["model"] | MODEL, MODEL)) return;  // another kind of box's program would leave this one dark
+    update_start(c, d["size"] | 0);
+  }
   else if (t == "face") tell(FACE, face_named(d["face"] | "content"), d["caption"] | "");
   else if (t == "state") {
     String s = d["state"] | "idle";
@@ -391,9 +395,9 @@ static void fingers() {
   if (now && !down) { down = true; slid = false; from = millis(); start = y; across = x; volume = settings.volume; return; }
   if (!down) return;
   if (now) {
-    if (abs(y - start) > 24) slid = true;
+    if (abs(y - start) > HEIGHT * 3 / 40) slid = true;
     if (slid) {
-      int v = constrain(volume + (start - y) * 100 / 220, 0, 100);
+      int v = constrain(volume + (start - y) * 100 / (HEIGHT * 11 / 16), 0, 100);
       if (v != settings.volume) { settings.volume = v; board::volume(v); }
       picture.volume(v);
     } else if (!connected && millis() - from > 6000) ask_for_setup("screen held for setup");
@@ -458,8 +462,11 @@ void loop() {
   picture.loud(level);
   draw();
   if (digitalRead(BOOT_BUTTON) || updating) {
-    if (pressed && start - pressed > 60 && offered[0] && !updating) {
-      if (asking) update_now(); else { asking = true; asked_at = start; }
+    static int tap = 0;
+    if (pressed && start - pressed > 60 && !updating) {
+      if (offered[0] && asking) update_now();
+      else if (offered[0] && doing == IDLE) { asking = true; asked_at = start; }
+      else if (!board::touch_points()) xQueueSend(taps, &tap, 0);  // no touch screen: this button is the tap
     }
     pressed = 0;
   }

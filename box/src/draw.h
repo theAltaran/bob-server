@@ -2,7 +2,11 @@
 #pragma once
 #include <stdint.h>
 
+#ifdef BOARD_FREENOVE_2_8
+static const int WIDTH = 320, HEIGHT = 240;
+#else
 static const int WIDTH = 480, HEIGHT = 320;
+#endif
 
 struct Point { float x, y; };
 struct Place {  // where drawing coordinates land on the screen: scaled, turned, then moved

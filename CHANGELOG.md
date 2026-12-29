@@ -3,6 +3,13 @@
 The server and the desk box share one version number and are released together. Up to 0.6 they were only counted for the box,
 as "revision 6" and so on; the numbers here are the same ones with 0. in front.
 
+## 0.8 "Little Brother"
+- Runs on Freenove's 2.8" black ESP32-S3 display too, with or without a touch screen: `freenove_esp32-s3_black_2-8in`. Without one, a
+  short press of BOOT is the tap.
+- An update goes nowhere until an admin sends it, in Settings under Devices: to one box to try it, then to all. Each box still asks first.
+- Settings shows which kind each box is, beside its version and battery, and remembers it while the box is off.
+- A box refuses a program made for another kind.
+
 ## 0.7.4
 - Each version's files for the boxes have their own folder in `releases/`.
 

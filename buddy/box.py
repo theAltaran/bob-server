@@ -40,7 +40,8 @@ class Box:
         self._hub, self._who, self._send = hub, who, send
         self.key = who.key
         self.version = self._model = ""  # until it says
-        self.updates = False  # whether it's been offered this server's version
+        self.updates = False  # whether this server has another version for it, which it can load over Wi-Fi
+        self._offered = False
         self._listener = hub.wake.listener() if hub.wake and hub.ears else None
         self._before: deque[bytes] = deque(maxlen=_BEFORE)
         self._take: dict | None = None  # what is being said to boB right now
@@ -73,7 +74,7 @@ class Box:
                 job.result()
         finally:
             self._hub.boxes.discard(self)
-            self._hub.tell_battery(self._who)  # it's off now
+            self._hub.tell_box(self.key)  # it's off now
             self._hub.floor.microphones -= self._listener is not None
             for job in (*jobs, *filter(None, (self._job, self._claiming))):
                 job.cancel()
@@ -112,24 +113,27 @@ class Box:
             self.version, self._model = _version(told.get("version")), str(told.get("model") or "")[:60]
             log.info("%s is a %s, version %s, last started because: %s%s", self._who.device, self._model or "box", self.version, str(told.get("why"))[:60],
                      ". Its touch screen isn't answering" if told.get("touch") == 0 else "")
+            self._hub.fleet.seen(self.key, self._model, self.version, told.get("updates") is True)
             if self.version != VERSION:
                 log.warning("%s has version %s, but the server has %s. They should match", self._who.device, self.version, VERSION)
                 self.updates = told.get("updates") is True and await asyncio.to_thread(firmware.program, self._model) is not None
-                if self.updates:
-                    await self._tell("offer", version=VERSION)
-                else:
+                await self.offer()
+                if told.get("updates") is not True:
                     await self._tell("state", state=self._state, note=f"I'm version {self.version} here, but {VERSION} on the server. Please update me")
+            self._hub.tell_box(self.key)
         if what == "battery" and type(told.get("mv")) is int and 0 <= told["mv"] <= 6000:
             self._hub.measured(self._who, told["mv"])
-        if what == "update" and self.updates and self._state != "updating":  # someone tapped Update on it
+        if what == "update" and self._offered and self._state != "updating":  # someone tapped Update on it
             for job in filter(None, (self._job, self._claiming)):
                 job.cancel()
             self._take, self._state = None, "updating"
             self._job = _quietly(self._update_box())
+            self._hub.tell_box(self.key)
         if what == "failed" and self._state == "updating":
             log.warning("%s could not update: %s", self._who.device, str(told.get("why"))[:100])
             self._job.cancel()
             await self._set("idle")
+            self._hub.tell_box(self.key)
         if what == "tap":
             if self._state == "talking" and self._alarm:
                 self._hub.buddy(self._who.user).quiet()
@@ -174,13 +178,23 @@ class Box:
         if now - (take["last"] if take["spoke"] else take["start"]) > (1.2 if take["spoke"] else 6) or now - take["start"] > 30:
             await self._finish()
 
+    async def offer(self) -> None:
+        """Ask on its screen whether to update, once an admin has sent this version to it."""
+        if self.updates and not self._offered and self._hub.fleet.sent(self.key):
+            self._offered = True
+            await self._tell("offer", version=VERSION)
+
+    @property
+    def updating(self) -> bool:
+        return self._state == "updating"
+
     async def _update_box(self) -> None:
         """Send it this server's program. It checks it, restarts, and connects again."""
         program = await asyncio.to_thread(firmware.program, self._model)
         if program is None:
             return await self._set("idle", "I can't find the update on the server")
         log.info("updating %s from %s to %s", self._who.device, self.version, VERSION)
-        await self._tell("update", size=len(program))
+        await self._tell("update", size=len(program), model=self._model)
         for at in range(0, len(program), 4096):
             await self._send(_BINARY, b"F" + program[at:at + 4096])
         await asyncio.sleep(90)  # it's gone long before this

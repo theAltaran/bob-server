@@ -19,7 +19,7 @@ import time
 from html import escape
 from pathlib import Path
 
-from buddy import VERSION
+from buddy import VERSION, VERSION_NAME
 from buddy.accounts import KEY_PERMISSIONS, PERMISSIONS, REMEMBER, Refused, Who
 from buddy.box import Box
 from buddy.ears import MAX_SECONDS, RATE
@@ -219,6 +219,8 @@ class Web:
         elif path == "/account/keys/delete":
             accounts.delete_key(who, _id(data))
             hub.changed(who.user)
+        elif path == "/boxes/send":
+            await hub.send_update(who, None if data.get("all") is True else _id(data))
         elif path == "/people":
             await asyncio.to_thread(accounts.add_person, who, _text(data, "name"), _text(data, "password"), data.get("permissions", []))
         elif path == "/people/change":
@@ -236,7 +238,7 @@ class Web:
     def _account(self, who: Who) -> dict:
         accounts = self._hub.accounts
         return {"version": VERSION, "id": who.user, "name": who.name, "admin": who.admin, "permissions": sorted(who.permissions), "all": PERMISSIONS,
-                "deviceAll": {k: v for k, v in KEY_PERMISSIONS.items() if who.can(k)}, "keys": [{**k, "battery": self._hub.battery(k["id"]), **self._hub.box(k["id"])} for k in accounts.keys(who)], "home": self._hub.home(who), **self._hub.likes(who),
+                "deviceAll": {k: v for k, v in KEY_PERMISSIONS.items() if who.can(k)}, "keys": accounts.keys(who), "versionName": VERSION_NAME, "boxes": [b for b in self._hub.boxes_known() if who.admin or b["user"] == who.user], "home": self._hub.home(who), **self._hub.likes(who),
                 "people": accounts.people() if who.admin else None}
 
     async def _wake(self, who, headers, reader, writer) -> None:
