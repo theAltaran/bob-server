@@ -1,0 +1,626 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#0d1512">
+<title>__NAME__</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ctext y='26' font-size='26'%3E%F0%9F%90%A2%3C/text%3E%3C/svg%3E">
+<style nonce="__NONCE__">
+:root {
+  --mood: #58c98b; --bg: #0d1512; --panel: #16211d; --line: #2a3a34;
+  --ink: #e9f2ed; --dim: #93a89f;
+  color-scheme: dark;
+}
+@property --mood { syntax: "<color>"; inherits: true; initial-value: #58c98b; }
+* { box-sizing: border-box; margin: 0; }
+[hidden] { display: none !important; }
+html, body { height: 100%; }
+body {
+  font: 16px/1.5 ui-rounded, "SF Pro Rounded", "Nunito", system-ui, sans-serif;
+  color: var(--ink); background: var(--bg); transition: --mood 1.2s ease; overflow: hidden;
+}
+body[data-face="happy"], body[data-face="excited"] { --mood: #f5b942; }
+body[data-face="curious"] { --mood: #4fb8e8; }
+body[data-face="thinking"] { --mood: #a78bfa; }
+body[data-face="sleepy"] { --mood: #6478c8; }
+body[data-face="grumpy"], body[data-face="confused"] { --mood: #ef6f5e; }
+body::before {
+  content: ""; position: fixed; inset: 0; pointer-events: none;
+  background: radial-gradient(70% 46% at 50% 0%, color-mix(in srgb, var(--mood) 26%, transparent), transparent 100%);
+}
+.app {
+  position: relative; height: 100dvh; max-width: 1080px; margin: 0 auto; display: grid; gap: 16px;
+  grid-template: "pet" auto "thoughts" auto "chat" minmax(0, 1fr) / minmax(0, 1fr);
+  padding: max(14px, env(safe-area-inset-top)) 16px max(14px, env(safe-area-inset-bottom));
+}
+.pet { grid-area: pet; display: flex; flex-direction: column; align-items: center; gap: 10px; }
+.case {
+  width: min(100%, 330px); padding: 14px; border-radius: 26px;
+  background: linear-gradient(160deg, #2b3a34, #18231f); border: 1px solid #3a4d45;
+  box-shadow: 0 18px 50px -18px color-mix(in srgb, var(--mood) 60%, transparent), inset 0 1px 0 #ffffff1f;
+  animation: float 6s ease-in-out infinite;
+}
+.busy .case { animation-duration: 2.4s; }
+@keyframes float { 50% { transform: translateY(-5px); } }
+.screen {
+  position: relative; aspect-ratio: 25 / 16; border-radius: 14px; overflow: hidden; color: var(--mood);
+  background: radial-gradient(80% 80% at 50% 40%, color-mix(in srgb, var(--mood) 14%, #0a110e), #0a110e);
+  box-shadow: inset 0 2px 10px #0008;
+}
+.screen svg { position: absolute; inset: 0; width: 100%; height: 100%; filter: drop-shadow(0 0 5px color-mix(in srgb, var(--mood) 55%, transparent)); }
+.line { fill: none; stroke: currentColor; stroke-width: 6; stroke-linecap: round; stroke-linejoin: round; }
+.solid { fill: currentColor; }
+.shine { fill: #0a110e; }
+.cheek { fill: #ff8fa3; opacity: 0; transition: opacity .5s; }
+[data-face="happy"] .cheek, [data-face="excited"] .cheek { opacity: .55; }
+.eye { transform-box: fill-box; transform-origin: center; animation: blink 5.2s infinite; }
+@keyframes blink { 0%, 95%, 100% { transform: none; } 97.5% { transform: scaleY(.08); } }
+#face.new { animation: swap .35s ease-out; transform-origin: 125px 70px; }
+@keyframes swap { from { transform: scale(.9, .75); opacity: .3; } }
+[data-face="excited"] #features { animation: bounce .7s ease-in-out infinite; }
+@keyframes bounce { 50% { transform: translateY(-6px); } }
+[data-face="thinking"] #features { animation: ponder 3s ease-in-out infinite; }
+@keyframes ponder { 0%, 100% { transform: translateX(-9px); } 50% { transform: translateX(9px); } }
+[data-face="confused"] #features { animation: tilt 3s ease-in-out infinite; transform-origin: 125px 70px; }
+@keyframes tilt { 0%, 100% { transform: rotate(-4deg); } 50% { transform: rotate(4deg); } }
+#head { transition: transform .9s cubic-bezier(.5, 0, .2, 1); }
+.show #head { transform: translate(75px, 2px) scale(.4); }  /* small, at the top, watching */
+#gaze { transition: transform .5s ease-out; }
+#stage { opacity: 0; transition: opacity .35s; } .show #stage { opacity: 1; }
+.stick { fill: none; stroke: currentColor; stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; }
+.thin { stroke-width: 1.4; } .toyline { stroke: #f2c572; } .toy { fill: #f2c572; }
+.glow { fill: #f2c572; opacity: .16; }
+.spark0 { fill: #ff6b5e; } .spark1 { fill: #5ec8ff; } .spark2 { fill: #ffd84d; } .spark3 { fill: #c58bff; }
+.say { fill: var(--ink); text-anchor: middle; font-family: system-ui, sans-serif; }
+.zz { display: none; fill: currentColor; font: 700 20px system-ui, sans-serif; }
+[data-face="sleepy"] .zz { display: block; animation: doze 3s infinite; }
+.zz.two { font-size: 14px; } [data-face="sleepy"] .zz.two { animation-delay: 1s; }
+@keyframes doze { 0% { opacity: 0; transform: translateY(8px); } 50% { opacity: 1; } 100% { opacity: 0; transform: translateY(-10px); } }
+.caption { position: absolute; inset: auto 12px 9px; text-align: center; font-size: .86rem; line-height: 1.25; color: var(--ink);
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.who { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 9px; }
+h1 { font-size: 1.15rem; font-weight: 700; }
+.dot { width: 9px; height: 9px; border-radius: 50%; background: var(--mood); box-shadow: 0 0 10px var(--mood); }
+.offline .dot { background: #77827d; box-shadow: none; }
+.mic { padding: 0 14px; color: var(--ink); background: #ffffff14; }
+.mic.live { background: #d8483b; animation: pulse 1.2s infinite; }
+@keyframes pulse { 0% { box-shadow: 0 0 0 0 #d8483b99; } 100% { box-shadow: 0 0 0 12px #d8483b00; } }
+.mute { min-height: 34px; padding: 0 12px; font-size: .85rem; color: var(--ink); background: #ffffff14; border-radius: 12px; }
+#talk { display: none; }
+.speaking #talk { display: block; } .speaking .mouth { display: none; }
+.status { color: var(--dim); font-size: .9rem; }
+.thoughts {
+  grid-area: thoughts; min-height: 0; display: flex; flex-direction: column; border: 1px dashed var(--line);
+  border-radius: 20px; padding: 10px 16px; background: color-mix(in srgb, var(--panel) 55%, transparent);
+}
+.tabs { display: flex; gap: 4px; margin: 0 -6px; }
+.tabs button { flex: 1; min-height: 36px; padding: 0 6px; font-size: .86rem; color: var(--dim); background: none; border-radius: 12px; white-space: nowrap; }
+.tabs button[aria-selected="true"] { color: var(--ink); background: #ffffff14; }
+.thoughts .panel { min-height: 0; overflow-y: auto; height: 5.4em; margin-top: 6px; }
+.thoughts ul { list-style: none; padding: 0; }
+h3 { font-size: .85rem; font-weight: 650; color: var(--dim); margin-top: 8px; text-transform: capitalize; }
+.thoughts li small { display: block; color: var(--dim); }
+.thoughts li button { flex: none; min-height: 32px; width: 32px; padding: 0; color: var(--dim); background: none; font-size: 1.1rem; }
+.thoughts li button:hover { color: var(--ink); background: #ffffff14; }
+.thoughts li { display: flex; gap: 12px; justify-content: space-between; padding: 3px 0; overflow-wrap: anywhere; }
+#p-thoughts li span { font-style: italic; }
+#p-thoughts li:not(:first-child) { color: var(--dim); }
+.thoughts li.fresh { animation: pop .4s ease-out; }
+.thoughts time { flex: none; font-style: normal; font-size: .8rem; line-height: 1.9; color: var(--dim); }
+.chat {
+  grid-area: chat; min-height: 0; display: flex; flex-direction: column; border: 1px solid var(--line);
+  border-radius: 24px; background: color-mix(in srgb, var(--panel) 86%, transparent); overflow: hidden;
+}
+.log { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 18px; display: flex; flex-direction: column; gap: 10px; }
+.empty { margin: auto; color: var(--dim); text-align: center; }
+.msg { max-width: min(82%, 60ch); padding: 9px 14px; border-radius: 18px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.msg.fresh { animation: pop .28s cubic-bezier(.2, 1.3, .4, 1); }
+@keyframes pop { from { opacity: 0; transform: translateY(10px) scale(.96); } }
+.pet-msg, .alarm, .notice { align-self: flex-start; background: #22302b; border-bottom-left-radius: 6px; }
+.me { align-self: flex-end; color: #10170f; background: color-mix(in srgb, var(--mood) 88%, white); border-bottom-right-radius: 6px; }
+.alarm { border: 1px solid var(--mood); background: color-mix(in srgb, var(--mood) 18%, #22302b); }
+.notice { color: var(--dim); font-size: .92rem; background: none; border: 1px dashed var(--line); }
+.typing { align-self: flex-start; display: flex; gap: 5px; padding: 14px; border-radius: 18px; background: #22302b; }
+.typing i { width: 7px; height: 7px; border-radius: 50%; background: var(--mood); animation: hop 1.1s infinite; }
+.typing i:nth-child(2) { animation-delay: .15s; } .typing i:nth-child(3) { animation-delay: .3s; }
+@keyframes hop { 30% { transform: translateY(-6px); } 60%, 100% { transform: none; } }
+form { display: flex; gap: 10px; }
+.compose { padding: 12px; border-top: 1px solid var(--line); align-items: flex-end; }
+textarea {
+  flex: 1; min-width: 0; font: inherit; color: inherit; background: #0e1714; border: 1px solid var(--line);
+  border-radius: 16px; padding: 10px 14px; resize: none; max-height: 140px;
+}
+button {
+  font: inherit; font-weight: 650; color: #10170f; background: var(--mood); border: 0; border-radius: 16px;
+  min-height: 46px; padding: 0 18px; cursor: pointer; transition: transform .12s, filter .12s;
+}
+button:hover { filter: brightness(1.1); } button:active { transform: scale(.95); }
+button:disabled { opacity: .5; cursor: default; }
+:focus-visible { outline: 2px solid var(--mood); outline-offset: 2px; }
+.error { color: #ff9d8f; font-size: .9rem; padding: 0 16px 10px; }
+@media (min-width: 820px) {
+  .app { grid-template: "pet chat" auto "thoughts chat" minmax(0, 1fr) / 360px minmax(0, 1fr); gap: 20px 28px; padding: 28px; }
+  .thoughts { padding: 16px 20px; }
+  .thoughts .panel { height: auto; flex: 1; margin-top: 10px; }
+  .thoughts li { padding: 6px 0; }
+  .case { width: 100%; }
+}
+@media (max-height: 560px) and (max-width: 819px) { .case { width: 190px; padding: 8px; border-radius: 16px; } }
+@media (prefers-reduced-motion: reduce) { *, *::before { animation: none !important; transition: none !important; } }
+</style>
+</head>
+<body>
+<main class="app" id="app">
+  <section class="pet" aria-label="__NAME__'s screen">
+    <div class="case"><div class="screen">
+      <svg id="face" viewBox="0 0 250 160" role="img" aria-label="__NAME__ is waking up">
+        <g id="head">
+        <ellipse class="cheek" cx="50" cy="86" rx="13" ry="7"/><ellipse class="cheek" cx="200" cy="86" rx="13" ry="7"/>
+        <g id="gaze"><g id="features"></g></g>
+        <ellipse class="solid" id="talk" cx="125" cy="98" rx="20" ry="3"/>
+        </g>
+        <g id="stage"></g>
+        <text class="zz" x="196" y="40">z</text><text class="zz two" x="214" y="24">z</text>
+      </svg>
+      <p class="caption" id="caption">waking up…</p>
+    </div></div>
+    <div class="who"><span class="dot"></span><h1 id="name">__NAME__</h1><span class="status" id="status" role="status">connecting</span>
+      <button type="button" class="mute" id="mute" hidden></button>
+      <button type="button" class="mute" id="wake" hidden></button>
+      <button type="button" class="mute" id="fun"></button></div>
+  </section>
+  <section class="thoughts" aria-label="Thoughts, reminders, lists and memory">
+    <div class="tabs" role="tablist">
+      <button type="button" role="tab" id="t-thoughts" aria-controls="p-thoughts" aria-selected="true">Thoughts</button>
+      <button type="button" role="tab" id="t-reminders" aria-controls="p-reminders" aria-selected="false">Reminders</button>
+      <button type="button" role="tab" id="t-lists" aria-controls="p-lists" aria-selected="false">Lists</button>
+      <button type="button" role="tab" id="t-memory" aria-controls="p-memory" aria-selected="false">Memory</button>
+    </div>
+    <div class="panel" role="tabpanel" id="p-thoughts" aria-labelledby="t-thoughts" tabindex="0"><ul id="thoughts"></ul><p class="status" id="noThoughts">Nothing yet.</p></div>
+    <div class="panel" role="tabpanel" id="p-reminders" aria-labelledby="t-reminders" tabindex="0" hidden></div>
+    <div class="panel" role="tabpanel" id="p-lists" aria-labelledby="t-lists" tabindex="0" hidden></div>
+    <div class="panel" role="tabpanel" id="p-memory" aria-labelledby="t-memory" tabindex="0" hidden></div>
+  </section>
+  <section class="chat" aria-label="Chat">
+    <div class="log" id="log" role="log" tabindex="0"><p class="empty" id="empty">Say hello. __NAME__ is listening.</p></div>
+    <p class="error" id="sendError" role="alert" hidden></p>
+    <form class="compose" id="compose">
+      <textarea id="text" rows="1" maxlength="4000" placeholder="Message __NAME__" aria-label="Message __NAME__"></textarea>
+      <button type="button" class="mic" id="mic" aria-label="Talk to __NAME__" title="Talk to __NAME__" hidden>🎤</button>
+      <button>Send</button>
+    </form>
+  </section>
+</main>
+
+<script nonce="__NONCE__" src="/show.js"></script>
+<script nonce="__NONCE__">
+const $ = id => document.getElementById(id);
+const name = $("name").textContent, log = $("log"), text = $("text"), body = document.body;
+let events, online = false, busy = false, hearing = "", mood = "", typing;
+
+const post = async (path, data) => {
+  const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) })
+    .catch(() => { throw new Error("Can't reach your buddy."); });
+  const reply = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(reply.error || "Something went wrong.");
+};
+const el = (tag, cls, content) => {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (content !== undefined) n.textContent = content;
+  return n;
+};
+const status = () => {
+  body.classList.toggle("offline", !online);
+  body.classList.toggle("busy", online && busy);
+  $("status").textContent = !online ? "reconnecting" : hearing ? hearing : busy ? "thinking" : (mood || "awake");
+};
+const atBottom = () => log.scrollHeight - log.scrollTop - log.clientHeight < 90;
+const toBottom = () => { log.scrollTop = log.scrollHeight; };
+
+function setBusy(on) {
+  const stick = atBottom();
+  busy = on;
+  if (typing) typing.remove();
+  typing = null;
+  if (on) { typing = el("div", "typing"); typing.append(el("i"), el("i"), el("i")); log.append(typing); }
+  if (stick) toBottom();
+  status();
+}
+function addMessage(m, fresh) {
+  const stick = atBottom() || m.who === "me";
+  $("empty").hidden = true;
+  const node = el("div", "msg " + ({ me: "me", alarm: "alarm", notice: "notice" }[m.who] || "pet-msg") + (fresh ? " fresh" : ""), m.text);
+  node.id = "m" + m.id;
+  node.title = new Date(m.at * 1000).toLocaleString();
+  if (fresh && m.who === "alarm") { ring(); speak(m.id, 1000); }
+  if (fresh && (m.who === "buddy" || m.who === "notice") && asked) { asked--; speak(m.id); }
+  log.insertBefore(node, typing);
+  if (stick) toBottom();
+}
+// The face: SVG drawn here from a few shapes. To change a look, edit its line in FACES (mouth last).
+const eye = (x, y, rx, ry) => `<g class="eye"><ellipse class="solid" cx="${x}" cy="${y}" rx="${rx}" ry="${ry}"/><circle class="shine" cx="${x + rx * .3}" cy="${y - ry * .35}" r="${rx * .3}"/></g>`;
+const line = d => `<path class="line" d="${d}"/>`;
+const solid = d => `<path class="solid" d="${d}"/>`;
+const FACES = {
+  content: eye(80, 58, 12, 16) + eye(170, 58, 12, 16) + line("M103 92Q125 108 147 92"),
+  happy: line("M64 64Q80 40 96 64") + line("M154 64Q170 40 186 64") + solid("M98 84H152Q148 116 125 116T98 84Z"),
+  excited: eye(80, 54, 17, 21) + eye(170, 54, 17, 21) + solid("M96 86H154Q150 122 125 122T96 86Z"),
+  curious: eye(80, 60, 11, 14) + eye(170, 56, 16, 20) + line("M150 26Q170 14 190 26") + line("M114 98Q126 90 138 98"),
+  thinking: eye(80, 52, 11, 14) + eye(170, 52, 11, 14) + line("M62 30L96 26") + line("M154 26L188 30") + line("M112 98H138"),
+  sleepy: line("M62 58Q80 72 98 58") + line("M152 58Q170 72 188 58") + `<ellipse class="solid" cx="125" cy="98" rx="8" ry="6"/>`,
+  grumpy: eye(80, 62, 11, 13) + eye(170, 62, 11, 13) + line("M60 34L98 46") + line("M190 34L152 46") + line("M103 104Q125 86 147 104"),
+  confused: eye(80, 58, 17, 19) + eye(170, 60, 9, 11) + line("M154 38L188 32") + line("M98 98Q107 88 116 98T134 98T152 98"),
+};
+const drawFace = html => { $("features").innerHTML = html; $("features").lastElementChild.classList.add("mouth"); };
+function setFace(f) {
+  if (!f) return;
+  const face = $("face"), changed = f.face !== mood;
+  mood = f.face; body.dataset.face = f.face;
+  $("caption").textContent = f.caption;
+  if (changed) {
+    drawFace(FACES[f.face] || FACES.content);
+    face.setAttribute("aria-label", name + " looks " + f.face);
+    face.classList.remove("new"); face.getBoundingClientRect(); face.classList.add("new");
+  }
+  status();
+}
+function addThought(t, fresh) {
+  $("noThoughts").hidden = true;
+  const at = new Date(t.at * 1000), li = el("li", fresh ? "fresh" : "", "");
+  const time = el("time", "", at.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }));
+  time.dateTime = at.toISOString(); time.title = at.toLocaleString();
+  li.append(el("span", "", t.text), time);
+  $("thoughts").prepend(li);
+}
+// When boB is content and nobody needs it: little expressions, then stick figures put on a show (scenes are in show.js).
+const open2 = eye(80, 58, 12, 16) + eye(170, 58, 12, 16), smile = line("M103 92Q125 108 147 92");
+const ANTICS = [  // [face, where it looks, how long]
+  [FACES.content, "-14px, 0", 1300], [FACES.content, "14px, 0", 1300], [FACES.content, "0, -9px", 1200],
+  [line("M64 60Q80 70 96 60") + eye(170, 58, 12, 16) + line("M103 92Q125 112 150 88"), "0, 0", 900],  // wink
+  [open2 + `<ellipse class="line" cx="125" cy="97" rx="6" ry="7"/>`, "6px, -4px", 1700],  // whistle
+  [line("M64 60Q80 50 96 60") + line("M154 60Q170 50 186 60") + solid("M106 84Q125 78 144 84Q146 116 125 118Q104 116 106 84Z"), "0, 0", 1900],  // yawn
+  [open2 + `<g>${line("M103 92Q125 106 147 92")}<path class="toy" d="M128 100Q127 118 137 117Q145 115 142 97Z"/></g>`, "0, 0", 1200],  // tongue
+  [line("M62 34Q80 24 98 34") + open2 + smile, "0, -3px", 1000],  // one eyebrow
+];
+let funOn = !matchMedia("(prefers-reduced-motion: reduce)").matches, show = null, rest = 5, bag = [], anticEnd = 0;
+try { funOn = (localStorage.getItem("fun") ?? (funOn ? "on" : "off")) === "on"; } catch {}
+const showFun = () => { $("fun").textContent = funOn ? "🎬 Show on" : "🎬 Show off"; $("fun").setAttribute("aria-pressed", funOn); };
+const look = (at = "0, 0") => { const [x, y] = at.split(","); $("gaze").setAttribute("transform", `translate(${parseFloat(x)} ${parseFloat(y)})`); };
+const idle = () => funOn && online && !busy && !hearing && !talking && !document.hidden && mood === "content";
+const draw1 = list => list[Math.floor(Math.random() * list.length)];
+function endShow() {
+  show = null; body.classList.remove("show"); look();
+  setTimeout(() => { if (!show) $("stage").replaceChildren(); }, 400);
+}
+function endAntic() {
+  if (!anticEnd) return;
+  anticEnd = 0; look();
+  if (mood === "content") drawFace(FACES.content);
+}
+const wanted = () => funOn && online && !hearing && !document.hidden;  // for scenes about what boB is doing
+function perform(scene) { if (wanted() && Show.actions.includes(scene)) startShow(scene); }
+function startShow(scene) {
+  endAntic();
+  if (!scene && !bag.length) bag = [...Show.names].sort(() => Math.random() - .5);  // every scene once before any repeats
+  show = Show.start(scene || bag.pop());
+  body.classList.add("show");
+  let last = performance.now();
+  const mine = show, frame = now => {
+    if (show !== mine) return;
+    if (mine.scene.action ? !wanted() || (mine.name === "wheel" && !busy) : !idle()) return endShow();
+    const svg = Show.tick(mine, Math.min(.05, (now - last) / 1000), $("caption").textContent ? 126 : 153);
+    last = now;
+    if (svg === null) { rest = 6 + Math.random() * 8; return endShow(); }
+    $("stage").innerHTML = svg;
+    const middle = mine.figs.reduce((sum, f) => sum + f.x, 0) / mine.figs.length;
+    look(`${Math.max(-16, Math.min(16, (middle - 125) / 6))}, 9`);  // boB watches
+    requestAnimationFrame(frame);
+  };
+  requestAnimationFrame(frame);
+}
+setInterval(() => {
+  if (!idle()) { endAntic(); rest = Math.max(rest, 4); return; }
+  if (show) return;
+  if (anticEnd) { if (performance.now() > anticEnd) endAntic(); return; }
+  if ((rest -= .25) <= 0) return startShow();
+  if (rest > 1.5 && Math.random() < .07) {
+    const [face, at, long] = draw1(ANTICS);
+    drawFace(face); look(at); anticEnd = performance.now() + long;
+  }
+}, 250);
+$("fun").onclick = () => {
+  funOn = !funOn; showFun();
+  try { localStorage.setItem("fun", funOn ? "on" : "off"); } catch {}
+  if (funOn) rest = 0; else { endAntic(); if (show) endShow(); }
+};
+showFun();
+// Tabs: thoughts, reminders, lists, memory.
+const tabs = [...document.querySelectorAll("[role=tab]")];
+const pick = tab => tabs.forEach(t => { t.setAttribute("aria-selected", t === tab); t.tabIndex = t === tab ? 0 : -1; $(t.getAttribute("aria-controls")).hidden = t !== tab; });
+tabs.forEach((t, i) => {
+  t.onclick = () => pick(t);
+  t.onkeydown = e => { const d = { ArrowRight: 1, ArrowLeft: -1 }[e.key]; if (d) { const n = tabs[(i + d + tabs.length) % tabs.length]; pick(n); n.focus(); } };
+});
+pick(tabs[0]);
+function rows(table, list, describe) {
+  const ul = el("ul");
+  for (const r of list) {
+    const li = el("li"), what = el("span", "", r.text), x = el("button", "", "×");
+    if (describe) what.append(el("small", "", describe(r)));
+    x.type = "button"; x.setAttribute("aria-label", "Delete " + r.text);
+    x.onclick = () => post("/delete", { table, id: r.id }).catch(e => showError(e.message));
+    li.append(what, x); ul.append(li);
+  }
+  return ul;
+}
+const fill = (id, nodes, none) => $(id).replaceChildren(...(nodes.length ? nodes : [el("p", "status", none)]));
+function setState(s) {
+  const when = r => new Date(r.due * 1000).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) + (r.repeat ? ", " + r.repeat : "");
+  fill("p-reminders", s.reminders.length ? [rows("reminders", s.reminders, when)] : [], "No reminders. Try “remind me to stretch in 20 minutes”.");
+  const names = [...new Set(s.items.map(i => i.list))];
+  fill("p-lists", names.flatMap(n => [el("h3", "", n), rows("items", s.items.filter(i => i.list === n))]), "No lists. Try “add milk to my shopping list”.");
+  fill("p-memory", s.facts.length ? [rows("facts", s.facts)] : [], "Nothing saved about you yet.");
+}
+// A reminder chimes and flags the tab title until you look at the page.
+let audio;
+const wake = () => { audio ??= new AudioContext(); audio.resume(); ear?.sound?.resume(); };  // browsers allow sound only after a tap or key
+addEventListener("pointerdown", wake); addEventListener("keydown", wake);
+
+// The voice. A reply is spoken by the page that asked; reminders by every open page with the voice on.
+let hasVoice = false, voiceOn = true, asked = 0, turn = 0, talking = 0, playing, queue = Promise.resolve();
+try { voiceOn = localStorage.getItem("voice") !== "off"; } catch {}
+const showMute = () => { $("mute").hidden = !hasVoice; $("mute").textContent = voiceOn ? "🔊 Voice on" : "🔇 Voice off"; $("mute").setAttribute("aria-pressed", voiceOn); };
+$("mute").onclick = () => {
+  voiceOn = !voiceOn; showMute();
+  try { localStorage.setItem("voice", voiceOn ? "on" : "off"); } catch {}
+  if (!voiceOn) hush();
+};
+const hush = () => { turn++; playing?.stop(); };
+async function sentence(id, n) {
+  const r = await fetch(`/voice/${id}/${n}`);
+  if (!r.ok) throw new Error("voice " + r.status);
+  return { parts: +r.headers.get("X-Parts"), sound: await audio.decodeAudioData(await r.arrayBuffer()) };
+}
+const play = sound => new Promise(done => {
+  const source = playing = audio.createBufferSource(), meter = audio.createAnalyser(), wave = new Uint8Array(512);
+  let live = true;
+  const finish = () => { if (live) { live = false; playing = null; body.classList.remove("speaking"); done(); } };
+  source.buffer = sound; source.connect(meter).connect(audio.destination);
+  source.onended = finish;
+  setTimeout(finish, sound.duration * 1000 + 3000);  // in case the browser suspends sound midway
+  const move = () => {
+    if (!live) return;
+    meter.getByteTimeDomainData(wave);
+    const loud = Math.max(...wave) - 128;
+    $("talk").setAttribute("ry", (3 + Math.min(1, loud / 70) * 15).toFixed(1));
+    requestAnimationFrame(move);
+  };
+  body.classList.add("speaking"); source.start(); move();
+});
+function speak(id, wait = 0) {
+  if (!hasVoice || !voiceOn || audio?.state !== "running") return;
+  const mine = turn;
+  talking++;
+  queue = queue.then(async () => {
+    if (mine !== turn) return;
+    if (wait) await new Promise(r => setTimeout(r, wait));
+    let next = sentence(id, 0);
+    for (let n = 0; next; n++) {
+      const { parts, sound } = await next;
+      if (mine !== turn) return;
+      next = n + 1 < parts ? sentence(id, n + 1) : null;  // made while this one plays
+      next?.catch(() => {});
+      await play(sound);
+      if (mine !== turn) return;
+    }
+  }).catch(e => console.warn(e)).finally(() => { talking--; });
+}
+function ring() {
+  if (document.hidden) document.title = "⏰ " + name;
+  if (audio?.state !== "running") return;
+  [880, 1175, 880, 1175].forEach((hz, i) => {
+    const o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime + i * .22;
+    o.frequency.value = hz; o.connect(g).connect(audio.destination);
+    g.gain.setValueAtTime(.0001, t); g.gain.exponentialRampToValueAtTime(.2, t + .02); g.gain.exponentialRampToValueAtTime(.0001, t + .2);
+    o.start(t); o.stop(t + .21);
+  });
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) document.title = name; });
+function showError(m) { $("sendError").textContent = m; $("sendError").hidden = !m; }
+
+function connect() {
+  events?.close();
+  events = new EventSource("/events");
+  const on = (name, fn) => events.addEventListener(name, e => fn(JSON.parse(e.data)));
+  on("hello", s => {
+    online = true; asked = 0; hasVoice = s.voice; showMute(); $("mic").hidden = !s.ears; hasWake = s.wake; showWake(); openEar();
+    log.querySelectorAll(".msg").forEach(n => n.remove());
+    $("empty").hidden = false;
+    s.history.forEach(m => addMessage(m, false));
+    $("thoughts").replaceChildren(); $("noThoughts").hidden = false;
+    s.thoughts.forEach(t => addThought(t, false));
+    setState(s.state); setBusy(s.busy); setFace(s.face); toBottom(); status();
+  });
+  on("msg", m => addMessage(m, true));
+  on("busy", now => {
+    setBusy(now);
+    if (now) setTimeout(() => { if (busy && !show?.scene.action) perform("wheel"); }, 700);  // a figure runs while boB thinks
+  });
+  on("scene", perform);
+  on("face", setFace);
+  on("thought", t => addThought(t, true));
+  on("state", setState);
+  events.onerror = () => {
+    online = false; status();
+    if (events.readyState === EventSource.CLOSED) setTimeout(connect, 3000);
+  };
+}
+const grow = () => { text.style.height = "auto"; text.style.height = text.scrollHeight + 2 + "px"; };
+text.oninput = grow;
+text.onkeydown = e => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing && matchMedia("(hover: hover)").matches) { e.preventDefault(); $("compose").requestSubmit(); }
+};
+$("compose").onsubmit = async e => {
+  e.preventDefault();
+  const value = text.value.trim();
+  if (!value) return;
+  text.value = ""; grow();
+  await send(value);
+};
+// Talking: tap the mic, speak, and it stops by itself when you do (or tap again).
+let recorder;
+const QUIET = 1400, GIVE_UP = 8000, LONGEST = 58000;  // milliseconds
+const listening = state => { hearing = state; $("mic").classList.toggle("live", state === "listening"); $("mic").textContent = state === "listening" ? "⏹" : "🎤"; $("mic").disabled = state === "working out what you said"; status(); };
+$("mic").onclick = async () => {
+  if (recorder) return recorder.stop();
+  if (ear?.take) { ear.take.spoke = true; ear.take.last = 0; return; }
+  if (hearing) return;
+  if (!navigator.mediaDevices) return showError("Browsers only allow the microphone on a secure address. Open this page by its https:// address.");
+  showError(""); wake(); hush();  // don't talk over you
+  listening("opening the microphone");
+  let mic;
+  try { mic = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } }); }
+  catch (err) {
+    listening("");
+    return showError({ NotAllowedError: "The microphone is blocked. Allow it for this page in your browser, then try again.",
+      NotFoundError: "I can't find a microphone. Plug one in and try again." }[err.name] || "The microphone didn't start: " + err.message);
+  }
+  try {
+    const sound = await record(mic);
+    if (!sound) return showError("I didn't hear anything. Check that the right microphone is selected.");
+    listening("working out what you said");
+    await understand(await convert(sound));
+  } catch (err) { showError(err.message); }
+  finally { mic.getTracks().forEach(t => t.stop()); recorder = null; listening(""); }
+};
+async function understand(samples, woken) {
+    const r = await fetch("/listen", { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: samples });
+    const got = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(got.error || "I couldn't make that out.");
+    if (woken) got.text = got.text.replace(/^\W*(?:(?:hey|hay|hi|okay|a)\W+)?(?:bob|bobby|bobbie|bub|baub)\b[\s,.!?]*/i, "");
+    if (!got.text) return showError("I heard something, but no words. Try again a little closer to the microphone.");
+    if (/^\W*(stop|cancel|never ?mind|forget it|nothing)\W*$/i.test(got.text)) return;
+    await send(got.text[0].toUpperCase() + got.text.slice(1), got.unsure);
+}
+// "Hey Bob": while switched on, the microphone streams to the server, which listens for the wake word and "stop".
+// What you say next is collected here and sent off once you go quiet.
+let hasWake = false, wakeOn = false, ear;
+try { wakeOn = localStorage.getItem("wake") === "on"; } catch {}
+function showWake() {
+  $("wake").hidden = !hasWake;
+  $("wake").textContent = !wakeOn ? "👂 Hey Bob off" : ear?.sound?.state === "suspended" ? "👂 Click to start" : ear?.ready ? "👂 Hey Bob on" : "👂 Starting…";
+  $("wake").setAttribute("aria-pressed", wakeOn);
+}
+$("wake").onclick = () => {
+  if (!navigator.mediaDevices) return showError("Browsers only allow the microphone on a secure address. Open this page by its https:// address.");
+  if (!wakeOn || ear) wakeOn = !wakeOn || waiting;
+  waiting = false;
+  try { localStorage.setItem("wake", wakeOn ? "on" : "off"); } catch {}
+  showError("");
+  if (wakeOn) openEar(); else closeEar();
+  showWake();
+};
+let waiting = false;  // this click is the one that lets sound start, not a request to switch off
+$("wake").addEventListener("pointerdown", () => { waiting = ear?.sound?.state === "suspended"; }, true);
+function closeEar() {
+  const old = ear; ear = null;
+  if (old?.take) listening("");
+  old?.socket?.close(); old?.mic?.getTracks().forEach(t => t.stop()); old?.sound?.close();
+}
+async function openEar() {
+  if (ear || !wakeOn || !hasWake || !navigator.mediaDevices) return;
+  const e = ear = { ring: [], floor: 1 };
+  try {
+    e.mic = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    if (ear !== e) return e.mic.getTracks().forEach(t => t.stop());
+    e.mic.getTracks()[0].onended = () => { if (ear === e) { closeEar(); showError("The microphone was unplugged or blocked."); wakeOn = false; showWake(); } };
+    e.sound = new AudioContext({ sampleRate: 16000 });
+    e.sound.onstatechange = showWake;
+    await e.sound.audioWorklet.addModule("/mic.js");
+    if (ear !== e) return;
+    const node = new AudioWorkletNode(e.sound, "mic", { numberOfOutputs: 0 });
+    node.port.onmessage = m => { if (ear === e) piece(e, m.data); };
+    e.sound.createMediaStreamSource(e.mic).connect(node);
+    dial(e);
+  } catch (err) {
+    if (ear !== e) return;
+    closeEar(); wakeOn = false;
+    showError("“Hey Bob” couldn't start: " + (err.name === "NotAllowedError" ? "the microphone is blocked for this page." : err.name === "NotFoundError" ? "no microphone found." : err.message));
+  }
+  showWake();
+}
+function dial(e) {
+  const s = e.socket = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/wake");
+  s.onopen = () => { e.ready = true; showWake(); };
+  s.onmessage = m => {
+    if (m.data === "stop" && talking) hush();
+    if (m.data === "hey" && !hearing) {
+      hush(); wake(); showError(""); ding();
+      e.take = { pieces: [...e.ring], start: performance.now(), last: performance.now(), spoke: false };
+      listening("listening");
+    }
+  };
+  s.onclose = () => { e.ready = false; if (ear === e) { showWake(); setTimeout(() => ear === e && dial(e), 3000); } };
+}
+function piece(e, data) {
+  const samples = new Int16Array(data), loud = Math.sqrt(samples.reduce((sum, x) => sum + x * x, 0) / samples.length) / 32768;
+  if (loud > 0) e.floor = Math.min(e.floor * 1.005, loud);
+  e.ring.push(samples); if (e.ring.length > 20) e.ring.shift();
+  if (e.socket?.readyState === 1 && e.socket.bufferedAmount < 64000) e.socket.send(samples);
+  const t = e.take, now = performance.now();
+  if (!t) return;
+  t.pieces.push(samples);
+  if (now - t.start > 400 && loud > Math.max(.008, e.floor * 3)) { t.spoke = true; t.last = now; }  // after the ding
+  if (!(t.spoke ? now - t.last > 1200 : now - t.start > 6000) && now - t.start < 30000) return;
+  e.take = null;
+  if (!t.spoke) return listening("");
+  const all = new Int16Array(t.pieces.length * 1280);
+  t.pieces.forEach((p, i) => all.set(p, i * 1280));
+  listening("working out what you said");
+  understand(all.buffer, true).catch(err => showError(err.message)).finally(() => listening(""));
+}
+function ding() {
+  if (audio?.state !== "running") return;
+  const o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime;
+  o.frequency.setValueAtTime(660, t); o.frequency.setValueAtTime(990, t + .07); o.connect(g).connect(audio.destination);
+  g.gain.setValueAtTime(.0001, t); g.gain.exponentialRampToValueAtTime(.12, t + .01); g.gain.exponentialRampToValueAtTime(.0001, t + .18);
+  o.start(t); o.stop(t + .2);
+}
+const record = mic => new Promise((done, fail) => {
+  const chunks = [], from = audio.createMediaStreamSource(mic), meter = audio.createAnalyser(), wave = new Float32Array(1024);
+  const start = performance.now();
+  let floor = 1, spoke = false, last = start;
+  meter.fftSize = 1024; from.connect(meter);
+  const r = recorder = new MediaRecorder(mic);
+  const timer = setInterval(() => {
+    meter.getFloatTimeDomainData(wave);
+    const loud = Math.sqrt(wave.reduce((sum, x) => sum + x * x, 0) / wave.length), now = performance.now();
+    if (now - start > 150 && loud > 0) floor = Math.min(floor * 1.005, loud);  // the room's background noise
+    if (loud > Math.max(.008, floor * 3)) { spoke = true; last = now; }
+    if (now - start > LONGEST || (spoke ? now - last > QUIET : now - start > GIVE_UP)) if (r.state !== "inactive") r.stop();
+  }, 50);
+  const end = () => { clearInterval(timer); from.disconnect(); recorder = null; };
+  r.ondataavailable = e => chunks.push(e.data);
+  r.onerror = () => { end(); fail(new Error("The recording failed.")); };
+  r.onstop = () => { end(); done(spoke && chunks.length ? new Blob(chunks, { type: r.mimeType }) : null); };
+  r.start(); listening("listening");
+});
+async function convert(blob) {  // to what the server expects: 16 kHz, 16-bit, mono
+  const sound = await audio.decodeAudioData(await blob.arrayBuffer());
+  const mono = new OfflineAudioContext(1, Math.ceil(Math.min(sound.duration, 59.9) * 16000), 16000), from = mono.createBufferSource();
+  from.buffer = sound; from.connect(mono.destination); from.start();
+  const samples = (await mono.startRendering()).getChannelData(0), out = new DataView(new ArrayBuffer(samples.length * 2));
+  samples.forEach((x, i) => out.setInt16(i * 2, Math.max(-1, Math.min(1, x)) * 32767, true));
+  return out.buffer;
+}
+async function send(value, unsure = false) {
+  asked++;
+  try { await post("/send", { text: value, unsure }); showError(""); }
+  catch (err) { asked = Math.max(0, asked - 1); if (!text.value) text.value = value; grow(); showError(err.message); }
+};
+connect();
+</script>
+</body>
+</html>

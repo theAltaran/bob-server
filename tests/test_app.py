@@ -1,0 +1,170 @@
+import asyncio
+import json
+from datetime import datetime
+
+import pytest
+
+from buddy.app import Buddy
+from buddy.brain import BrainError
+from buddy.store import Store
+
+
+class FakeBrain:
+    def answer(self, message, now):
+        if message["text"] == "boom":
+            raise BrainError("offline")
+        return {"reply": f"you said {message['text']}", "thought": "hm", "face": "happy"}
+
+
+class FakeEars:
+    def hear(self, samples):
+        return f"{len(samples)} bytes", False
+
+
+class FakeWake:
+    def listener(self):
+        return self
+
+    def feed(self, samples):
+        return ["hey"] if samples == b"hey bob!" else []
+
+
+class FakeVoice:
+    def say(self, sentence):
+        return b"RIFF" + sentence.encode()
+
+
+@pytest.fixture
+async def site(tmp_path):
+    buddy = Buddy(Store(tmp_path / "b.db"), FakeBrain(), name="<Bud>", voice=FakeVoice(), ears=FakeEars(), wake=FakeWake(), domains=("mine.org",))
+    server = await asyncio.start_server(buddy.web.handle, "127.0.0.1", 0)
+    task = asyncio.create_task(buddy.talk())
+    yield buddy, server.sockets[0].getsockname()[1]
+    task.cancel()
+    server.close()
+
+
+async def request(port, method, path, data=None, host="bob.local:8080", ctype="application/json"):
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    body = data if isinstance(data, bytes) else b"" if data is None else json.dumps(data).encode()
+    writer.write(f"{method} {path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: {ctype}\r\nContent-Length: {len(body)}\r\n\r\n".encode() + body)
+    raw = await asyncio.wait_for(reader.read(), 5)
+    writer.close()
+    return int(raw.split()[1]), raw.decode()
+
+
+async def until(check):
+    async with asyncio.timeout(5):
+        while not check():
+            await asyncio.sleep(0.01)
+
+
+async def test_message_is_answered_and_saved(site):
+    buddy, port = site
+    assert (await request(port, "POST", "/send", {"text": " hi "}))[0] == 200
+    await until(lambda: len(buddy.store.messages(9)) == 2 and not buddy._busy)
+    assert [(m["who"], m["text"]) for m in buddy.store.messages(9)] == [("me", "hi"), ("buddy", "you said hi")]
+    assert buddy.store.thoughts(9)[0]["text"] == "hm"
+
+
+async def test_brain_outage_is_explained_and_survived(site):
+    buddy, port = site
+    for text in ("boom", "ok"):
+        await request(port, "POST", "/send", {"text": text})
+    await until(lambda: len(buddy.store.messages(9)) == 4)
+    assert {m["who"] for m in buddy.store.messages(9)} == {"me", "notice", "buddy"}
+
+
+async def test_other_websites_cannot_use_it(site):
+    buddy, port = site
+    assert (await request(port, "GET", "/", host="evil.example.com"))[0] == 403
+    assert (await request(port, "POST", "/send", {"text": "x"}, ctype="text/plain"))[0] == 415
+    for host in ("notmine.org", "mine.org.evil.com"):
+        assert (await request(port, "GET", "/", host=host))[0] == 403
+    for host in ("bob.mine.org", "mine.org:443", "192.168.1.111:8080", "bob", "bob.local:8080", "[::1]:8080"):
+        status, page = await request(port, "GET", "/", host=host)
+        assert status == 200 and "&lt;Bud&gt;" in page and "__N" not in page
+    assert buddy.store.messages(9) == []
+
+
+async def test_page_scripts_are_served(site):
+    _, port = site
+    for name, has in (("mic.js", "registerProcessor"), ("show.js", "SCENES")):
+        status, raw = await request(port, "GET", "/" + name)
+        assert status == 200 and "text/javascript" in raw and has in raw
+    assert (await request(port, "GET", "/web.py"))[0] == 404
+
+
+async def test_bad_requests(site):
+    _, port = site
+    for path, data, status in [("/send", {"text": " "}, 400), ("/send", {"text": "x" * 3000}, 413), ("/nope", {}, 404),
+                               ("/delete", {"table": "messages", "id": 1}, 400), ("/delete", {"table": "facts", "id": "1"}, 400)]:
+        assert (await request(port, "POST", path, data))[0] == status
+
+
+async def test_delete_from_the_page(site):
+    buddy, port = site
+    buddy.store.add_fact("The user likes tea")
+    assert (await request(port, "POST", "/delete", {"table": "facts", "id": 1}))[0] == 200
+    assert buddy.store.facts() == []
+
+
+async def test_reminders_ring_once_and_repeats_move_on(site):
+    buddy, _ = site
+    now = datetime(2026, 12, 28, 14, 30)
+    buddy.store.add_reminder("tea", int(now.timestamp()) - 5)
+    buddy.store.add_reminder("walk", int(now.timestamp()) - 3 * 86400, "daily")
+    buddy.store.add_reminder("later", int(now.timestamp()) + 60)
+    buddy.ring(now)
+    buddy.ring(now)
+    assert [m["text"].split(" (")[0] for m in buddy.store.messages(9)] == ["⏰ Reminder: walk", "⏰ Reminder: tea"]
+    assert [(r["text"], r["due"] > now.timestamp()) for r in buddy.store.reminders()] == [("later", True), ("walk", True)]
+
+
+async def test_messages_can_be_heard_a_sentence_at_a_time(site):
+    buddy, port = site
+    mine = buddy.store.add_message("me", "secret")["id"]
+    reply = buddy.store.add_message("buddy", "It is nearly time for tea! \u23f0\n\u2022 boB says hi")["id"]
+    status, raw = await request(port, "GET", f"/voice/{reply}/1")
+    assert status == 200 and "X-Parts: 2" in raw and raw.endswith("RIFFBob says hi")
+    for path in (f"/voice/{mine}/0", f"/voice/{reply}/2", "/voice/999/0", "/voice/x/0"):
+        assert (await request(port, "GET", path))[0] == 404
+    buddy.voice = None
+    assert (await request(port, "GET", f"/voice/{reply}/0"))[0] == 404
+    assert buddy.snapshot()["voice"] is False
+
+
+async def test_recordings_become_words_but_are_not_sent_yet(site):
+    buddy, port = site
+    raw = "application/octet-stream"
+    status, got = await request(port, "POST", "/listen", b"ab" * 50_000, ctype=raw)
+    assert status == 200 and "100000 bytes" in got and '"unsure": true' in got
+    assert buddy.store.messages(9) == []
+    assert (await request(port, "POST", "/listen", b"abc", ctype=raw))[0] == 400
+    assert (await request(port, "POST", "/listen", b"abcd"))[0] == 415
+    assert (await request(port, "POST", "/listen", b"abcd", host="evil.example.com", ctype=raw))[0] == 403
+    buddy.ears = None
+    assert (await request(port, "POST", "/listen", b"abcd", ctype=raw))[0] == 404
+
+
+async def test_wake_word_socket(site):
+    buddy, port = site
+
+    async def dial(origin, host="bob.local"):
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        writer.write(f"GET /wake HTTP/1.1\r\nHost: {host}\r\nOrigin: {origin}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                     "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n".encode())
+        return reader, writer, (await reader.readuntil(b"\r\n\r\n")).decode()
+
+    def frame(data, kind=2):
+        mask = b"\x01\x02\x03\x04"
+        return bytes([128 | kind, 128 | len(data)]) + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(data))
+
+    assert " 403 " in (await dial("https://evil.example.com"))[2]
+    reader, writer, head = await dial("https://bob.local")
+    assert " 101 " in head and "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=" in head
+    writer.write(frame(b"quiet...") + frame(b"hey bob!") + frame(b"", 8))
+    assert await asyncio.wait_for(reader.read(), 5) == b"\x81\x03hey\x88\x00"
+    writer.close()
+    buddy.wake = None
+    assert " 404 " in (await dial("https://bob.local"))[2]
