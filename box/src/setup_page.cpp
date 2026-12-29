@@ -38,7 +38,7 @@ static void page(const String& problem) {
   String h = F("<!DOCTYPE html><html lang=en><meta charset=utf-8><meta name=viewport content='width=device-width'><title>boB's box</title><style>"
                "body{font:17px/1.5 system-ui;background:#0d1512;color:#e9f2ed;max-width:420px;margin:0 auto;padding:20px}label{display:block;margin:14px 0;color:#93a89f}"
                "input:not([type=checkbox]){width:100%;box-sizing:border-box;font:inherit;padding:10px;border-radius:12px;border:1px solid #2a3a34;background:#0e1714;color:#e9f2ed}"
-               "button{font:inherit;font-weight:700;width:100%;padding:12px;border:0;border-radius:14px;background:#58c98b}.bad{color:#ff9d8f}</style><h1>boB's box</h1><p>Revision " REVISION "</p>");
+               "button{font:inherit;font-weight:700;width:100%;padding:12px;border:0;border-radius:14px;background:#58c98b}.bad{color:#ff9d8f}</style><h1>boB's box</h1><p>" MODEL "<br>Revision " REVISION "</p>");
   if (problem.length()) h += "<p class=bad>" + safe(problem) + "</p>";
   h += "<form method=post action=/save><label>Your Wi-Fi's name (2.4 GHz)<input name=wifi list=n maxlength=32 required autocapitalize=none value=\"" + safe(settings.wifi) + "\"></label><datalist id=n>" + networks + "</datalist>";
   h += String("<label>Wi-Fi password<input name=password type=password maxlength=63 placeholder='") + (settings.wifi.length() ? "leave empty to keep the old one" : "") + "'></label>";

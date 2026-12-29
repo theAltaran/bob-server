@@ -104,7 +104,7 @@ class Box:
         except (ValueError, AttributeError):
             return
         if what == "hello":
-            log.info("box revision %s, last started because: %s", str(told.get("version"))[:20], str(told.get("why"))[:60])
+            log.info("%s is a %s, revision %s, last started because: %s", self._who.device, str(told.get("model") or "box")[:40], str(told.get("version"))[:20], str(told.get("why"))[:60])
         if what == "tap":
             if self._state == "talking" and self._alarm:
                 self._hub.buddy(self._who.user).quiet()

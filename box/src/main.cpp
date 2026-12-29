@@ -192,7 +192,7 @@ static void network_task(void*) {
     while (xQueueReceive(taps, &old, 0)) {}
     connected = true;
     tell(ONLINE, 1);
-    send(*client, 1, snprintf((char*)outgoing + 8, 200, "{\"t\":\"hello\",\"version\":\"%s\",\"why\":\"%s\"}", REVISION, why.c_str()));
+    send(*client, 1, snprintf((char*)outgoing + 8, 250, "{\"t\":\"hello\",\"model\":\"" MODEL "\",\"version\":\"%s\",\"why\":\"%s\"}", REVISION, why.c_str()));
     uint32_t last_in = millis(), last_ping = millis();
     bool ok = true;
     while (ok && client->connected()) {
@@ -327,7 +327,7 @@ void setup() {
   rings = (uint8_t*)ps_malloc(WIDTH * HEIGHT);
   sound = board::begin();
   board::turned(settings.upside_down);
-  Serial.printf("boB's box, revision " REVISION ". PSRAM %u, sound %s\n", (unsigned)ESP.getPsramSize(), sound ? "ok" : "NOT FOUND");
+  Serial.printf("boB's box, " MODEL ", revision " REVISION ". PSRAM %u, sound %s\n", (unsigned)ESP.getPsramSize(), sound ? "ok" : "NOT FOUND");
   if (!rings || !heard || !speech) { Serial.println("not enough memory: is PSRAM on?"); while (true) delay(1000); }
   make_rings(rings);
   Preferences p;

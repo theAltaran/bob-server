@@ -15,8 +15,12 @@ The Wi-Fi password and device key are stored unencrypted on the box: if you lose
 **More than one box:** give each its own key in boB's settings. When several hear the same "Hey Bob", the one that hears you loudest
 answers and the others stay quiet. Alarms ring on all of them, and stopping one stops them all.
 
+**Kinds of box.** Each has its own section in `platformio.ini` (3-5in means 3.5", as names can't have dots), and its name is in the flash files' names: never load one kind's
+file onto another. So far there is only `freenove_esp32-s3_black_3-5in` (FNK0104N). Another needs its own pins and screen start-up in place of
+`src/board.cpp`, and its screen size in `src/draw.h`.
+
 **Building** (needs [PlatformIO](https://platformio.org)): `cd box && pio run`. The complete file to load, at address 0x0, is
-`.pio/build/box/firmware.factory.bin`. With the box plugged into the same computer, `pio run -t upload` does both.
+`.pio/build/freenove_esp32-s3_black_3-5in/firmware.factory.bin`. With the box plugged into the same computer, `pio run -t upload` does both.
 Loading the complete file erases the box's settings; loading only `firmware.bin` at 0x10000, or using `pio run -t upload`, keeps them.
 
 **Revisions:** raise the number in `src/revision.h` for each new program, and say what changed in [CHANGES.md](CHANGES.md).
@@ -34,7 +38,7 @@ Loading the complete file erases the box's settings; loading only `firmware.bin`
 |---|---|
 | binary | 80 ms of microphone sound: 16 kHz, 16-bit, mono |
 | `{"t":"tap"}`, `{"t":"muted"}` | touched; microphone switched off |
-| `{"t":"hello"}` `version` `why` | just connected; why the box last started |
+| `{"t":"hello"}` `model` `version` `why` | just connected; which kind of box, and why it last started |
 
 | To the box | |
 |---|---|

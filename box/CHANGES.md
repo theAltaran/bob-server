@@ -3,6 +3,9 @@
 The box shows its revision for a few seconds when it first connects, and on the setup screen. The server logs it each time the
 box connects. It is set in `src/revision.h`. Revision 1 doesn't say what it is.
 
+**5**
+- Says which kind of box it is, on the setup page and to the server. This one is `freenove_esp32-s3_black_3-5in`.
+
 **4**
 - A tap stops boB talking, or an alarm, while the microphone is off too.
 
