@@ -26,7 +26,9 @@ file onto another. So far there is only `freenove_esp32-s3_black_3-5in` (FNK0104
 `.pio/build/freenove_esp32-s3_black_3-5in/firmware.factory.bin`. With the box plugged into the same computer, `pio run -t upload` does both.
 Loading the complete file erases the box's settings; loading only `firmware.bin` at 0x10000, or using `pio run -t upload`, keeps them.
 
-**Revisions:** raise the number in `src/revision.h` for each new program, and say what changed in [CHANGES.md](CHANGES.md).
+**Version:** the box and the server share one number, shown on the box for a few seconds when it first connects, and on its setup screen.
+If they differ, the box says so each time it connects, and so does Settings > Devices; it still works as well as it can. To change it, see
+"Versions" in the main [README](../README.md).
 
 **After changing `buddy/show.js`:** `node box/tools/make_show.js` records the scenes again for the box.
 

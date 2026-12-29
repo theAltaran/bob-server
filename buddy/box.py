@@ -16,7 +16,7 @@ from collections import deque
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
-from buddy import battery
+from buddy import VERSION, battery
 from buddy.ears import RATE
 
 log = logging.getLogger("buddy.box")
@@ -39,6 +39,7 @@ class Box:
     def __init__(self, hub, who, send: Callable[[int, bytes], Awaitable[None]]) -> None:
         self._hub, self._who, self._send = hub, who, send
         self.key = who.key
+        self.version = ""  # until it says
         self._listener = hub.wake.listener() if hub.wake and hub.ears else None
         self._before: deque[bytes] = deque(maxlen=_BEFORE)
         self._take: dict | None = None  # what is being said to boB right now
@@ -107,7 +108,11 @@ class Box:
         except (ValueError, AttributeError):
             return
         if what == "hello":
-            log.info("%s is a %s, revision %s, last started because: %s", self._who.device, str(told.get("model") or "box")[:40], str(told.get("version"))[:20], str(told.get("why"))[:60])
+            self.version = _version(told.get("version"))
+            log.info("%s is a %s, version %s, last started because: %s", self._who.device, str(told.get("model") or "box")[:40], self.version, str(told.get("why"))[:60])
+            if self.version != VERSION:
+                log.warning("%s has version %s, but the server has %s. They should match", self._who.device, self.version, VERSION)
+                await self._tell("state", state=self._state, note=f"I'm version {self.version} here, but {VERSION} on the server. Please update me")
         if what == "battery" and type(told.get("mv")) is int and 0 <= told["mv"] <= 6000:
             self._hub.measured(self._who, told["mv"])
         if what == "tap":
@@ -361,6 +366,12 @@ class Box:
                     self._shows = random.sample(names, len(names))  # every scene once before any repeats
                 self._next_show = now + 6 + random.random() * 10
                 await self._play(self._shows.pop())
+
+
+def _version(told: object) -> str:
+    """What a box says it is. Up to 0.6 they counted 2, 3, 4..., and the very first said nothing."""
+    text = told if isinstance(told, str) and re.fullmatch(r"[\w.-]{1,20}", told, re.ASCII) else "1"
+    return f"0.{text}" if text.isdigit() else text
 
 
 def _quietly(work) -> asyncio.Task:

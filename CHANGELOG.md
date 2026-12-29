@@ -1,0 +1,27 @@
+# Versions
+
+The server and the desk box share one version number and are released together. Up to 0.6 they were only counted for the box,
+as "revision 6" and so on; the numbers here are the same ones with 0. in front.
+
+## 0.6
+- One version for the server and the box. Settings, the server's log and the box show it, and boB says so when a box doesn't match.
+- The box measures its battery every 30 seconds. Ask "how's your battery?" for a gauge, or look in Settings under Devices.
+
+## 0.5
+- The box says which kind it is, on the setup page and to the server. This one is `freenove_esp32-s3_black_3-5in`.
+
+## 0.4
+- A tap stops boB talking, or an alarm, while the box's microphone is off too.
+
+## 0.3
+- The box shows its revision.
+
+## 0.2
+- Holding the box's screen opens setup only while there's no connection to boB. Holding BOOT for 3 seconds always does.
+- A failed touch reading counts as not touched.
+- The box leaves setup by itself after 3 minutes if nobody joins and there are saved settings.
+- It tells the server its revision and why it last started.
+- `https://` can be left off a domain name in setup.
+
+## 0.1
+- First version of the box.

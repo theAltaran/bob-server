@@ -38,7 +38,7 @@ def test_answers():
     assert "when I last heard from it" in say("battery level", {**away, "on": False})
     assert "no battery" in say("battery level", {**away, "percent": None})
     assert "can't tell" in say("are you charging", here)
-    assert "revision 6" in say("battery level")
+    assert "version 0.6" in say("battery level")
 
 
 async def test_a_box_reports_and_shows_it(desk, monkeypatch):  # noqa: F811

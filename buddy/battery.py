@@ -49,7 +49,7 @@ def asked(text: str, names: list[str]) -> bool:
 def answer(text: str, boxes: list[dict]) -> tuple[str, str, str]:
     """Reply, thought and face. Each box: name, percent, on (connected now), here (the one being talked to)."""
     if not boxes:
-        return "None of your desk boxes has told me its battery level yet. They do from revision 6 on.", "No idea, honestly.", "content"
+        return "None of your desk boxes has told me its battery level yet. They do from version 0.6 on.", "No idea, honestly.", "content"
     said = _said(text)
     chosen = [b for b in boxes if _names(b["name"], said)] or ("batteries" not in said and [b for b in boxes if b["here"]]) or boxes
     lines = []

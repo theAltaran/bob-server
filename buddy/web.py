@@ -19,6 +19,7 @@ import time
 from html import escape
 from pathlib import Path
 
+from buddy import VERSION
 from buddy.accounts import KEY_PERMISSIONS, PERMISSIONS, REMEMBER, Refused, Who
 from buddy.box import Box
 from buddy.ears import MAX_SECONDS, RATE
@@ -152,7 +153,7 @@ class Web:
             return await self._json(writer, 200, {"ok": True})
         if api:
             if (method, path) == ("GET", "/me"):
-                return await self._json(writer, 200, {"name": who.name, "device": who.device, "permissions": sorted(who.permissions),
+                return await self._json(writer, 200, {"version": VERSION, "name": who.name, "device": who.device, "permissions": sorted(who.permissions),
                                                       **self._hub.abilities()})
             if (method, path) == ("POST", "/ask"):
                 answer = self._send(who, self._parse(headers, body))
@@ -234,8 +235,8 @@ class Web:
 
     def _account(self, who: Who) -> dict:
         accounts = self._hub.accounts
-        return {"id": who.user, "name": who.name, "admin": who.admin, "permissions": sorted(who.permissions), "all": PERMISSIONS,
-                "deviceAll": {k: v for k, v in KEY_PERMISSIONS.items() if who.can(k)}, "keys": [{**k, "battery": self._hub.battery(k["id"])} for k in accounts.keys(who)], "home": self._hub.home(who), **self._hub.likes(who),
+        return {"version": VERSION, "id": who.user, "name": who.name, "admin": who.admin, "permissions": sorted(who.permissions), "all": PERMISSIONS,
+                "deviceAll": {k: v for k, v in KEY_PERMISSIONS.items() if who.can(k)}, "keys": [{**k, "battery": self._hub.battery(k["id"]), "version": self._hub.version(k["id"])} for k in accounts.keys(who)], "home": self._hub.home(who), **self._hub.likes(who),
                 "people": accounts.people() if who.admin else None}
 
     async def _wake(self, who, headers, reader, writer) -> None:

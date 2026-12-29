@@ -12,8 +12,8 @@
 
 #include "board.h"
 #include "picture.h"
-#include "revision.h"
 #include "setup_page.h"
+#include "version.h"
 #include "websocket.h"
 
 SET_LOOP_TASK_STACK_SIZE(16 * 1024);
@@ -193,7 +193,7 @@ static void network_task(void*) {
     while (xQueueReceive(taps, &old, 0)) {}
     connected = true;
     tell(ONLINE, 1);
-    send(*client, 1, snprintf((char*)outgoing + 8, 250, "{\"t\":\"hello\",\"model\":\"" MODEL "\",\"version\":\"%s\",\"why\":\"%s\"}", REVISION, why.c_str()));
+    send(*client, 1, snprintf((char*)outgoing + 8, 250, "{\"t\":\"hello\",\"model\":\"" MODEL "\",\"version\":\"%s\",\"why\":\"%s\"}", VERSION, why.c_str()));
     uint32_t last_in = millis(), last_ping = millis(), measured = 0;
     bool ok = true;
     while (ok && client->connected()) {
@@ -252,7 +252,7 @@ static void hear_news() {
   while (xQueueReceive(news, &e, 0)) switch (e.what) {
     case ONLINE:
       picture.online(e.n);
-      if (static bool said = false; e.n && !said) { said = true; picture.note("Box revision " REVISION); }
+      if (static bool said = false; e.n && !said) { said = true; picture.note("boB " VERSION); }
       if (!e.n) { talking = false; picture.state(IDLE); picture.end_scene(); picture.offline_note(e.text); }
       break;
     case FACE: picture.caption(e.text); picture.face((Face)e.n); break;
@@ -273,7 +273,7 @@ static void hear_news() {
 static void set_up() {
   picture.message("Just a moment", "Looking for Wi-Fi networks");
   draw();
-  picture.message("Let's get connected (r" REVISION ")", setup_begin(settings).c_str());
+  picture.message("Let's get connected (" VERSION ")", setup_begin(settings).c_str());
   uint32_t last = 0, used = millis();
   for (; !setup_loop(); delay(2)) {
     if (millis() - last > 100) { last = millis(); draw(); }
@@ -333,7 +333,7 @@ void setup() {
   rings = (uint8_t*)ps_malloc(WIDTH * HEIGHT);
   sound = board::begin();
   board::turned(settings.upside_down);
-  Serial.printf("boB's box, " MODEL ", revision " REVISION ". PSRAM %u, sound %s\n", (unsigned)ESP.getPsramSize(), sound ? "ok" : "NOT FOUND");
+  Serial.printf("boB's box, " MODEL ", version " VERSION ". PSRAM %u, sound %s\n", (unsigned)ESP.getPsramSize(), sound ? "ok" : "NOT FOUND");
   if (!rings || !heard || !speech) { Serial.println("not enough memory: is PSRAM on?"); while (true) delay(1000); }
   make_rings(rings);
   Preferences p;

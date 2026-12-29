@@ -47,7 +47,7 @@ const Settings = (() => {
     const mine = Intl.DateTimeFormat().resolvedOptions().timeZone, zones = new Set([me.timezone, mine, ...(Intl.supportedValuesOf?.("timeZone") || [])]);
     const zone = choice("Time zone, for reminders and the time of day", [...zones].sort().map(z => [z, z.replaceAll("_", " ") + (z === mine ? " (this browser's)" : "")]), me.timezone);
     zone.input.onchange = () => act("/account/timezone", { zone: zone.input.value }, "Time zone changed.");
-    $("setMain").replaceChildren(el("p", "status", `Signed in as ${me.name}${me.admin ? " (admin)" : ""}`), out, zone,
+    $("setMain").replaceChildren(el("p", "status", `Signed in as ${me.name}${me.admin ? " (admin)" : ""} · boB ${me.version}`), out, zone,
       more("Change password", form([old, fresh], "Change password", () =>
         act("/account/password", { old: old.input.value, new: fresh.input.value }, "Password changed. Your other browsers were signed out."))));
   }
@@ -127,6 +127,7 @@ const Settings = (() => {
       const item = el("div", "item"), head = el("div", "row"), can = k.permissions.map(p => me.all[p]).join(", ");
       head.append(el("strong", "", k.name), button("Remove", () => confirm(`Remove ${k.name}? Its key stops working right away.`) && act("/account/keys/delete", { id: k.id }, "Removed.")));
       item.append(head, el("small", "", `${can || "Chat only"} · last used ${when(k.seen)}`));
+      if (k.version) item.append(el("small", k.version === me.version ? "" : "bad", k.version === me.version ? `Version ${k.version}` : `Version ${k.version}, but the server is ${me.version}. They need to match, so update the older one.`));
       const charge = el("small", "", level(k.battery)); charge.id = "battery" + k.id; item.append(charge);
       return item;
     });

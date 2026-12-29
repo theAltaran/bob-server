@@ -41,7 +41,7 @@ you in chat, but can't open settings, and can't use Home Assistant unless you ti
 
 | Under `/api/v1/` | |
 |---|---|
-| `GET me` | whose key this is, what it may do, and whether voice, ears and wake word are on |
+| `GET me` | whose key this is, what it may do, boB's version, and whether voice, ears and wake word are on |
 | `POST ask` `{"text", "unsure"}` | waits for the answer: `{"id", "ok", "reply", "face", "thought", "scene"}` |
 | `POST send` `{"text", "unsure"}` | the same without waiting; the answer arrives in `events` |
 | `GET events` | live updates (Server-Sent Events): `hello`, `msg`, `busy`, `face`, `scene`, `ringing` (what the alarm is about, or "" once stopped) |
@@ -56,5 +56,10 @@ you in chat, but can't open settings, and can't use Home Assistant unless you ti
     docker run --rm -v "$PWD":/src:ro -w /src python:3.13-slim sh -c "pip install -q pytest pytest-asyncio numpy && python -m pytest -q -p no:cacheprovider"
 
 The idle stick figure scenes are in `buddy/show.js`. After changing them, run `node box/tools/make_show.js`.
+
+**Versions.** The server and the desk box share one version, like 0.6, and must match. For a new one, change it in `buddy/__init__.py` and
+`box/src/version.h` (a test checks they agree), say what changed in [CHANGELOG.md](CHANGELOG.md), and build the box's program. Each
+[release](https://github.com/theAltaran/bob-server/releases) is tagged `v0.6`, with that version's code and the files to load on each kind of box, named
+`boB-VERSION-BOARD-update-0x10000.bin` (keeps the box's settings) and `boB-VERSION-BOARD-full-0x0.bin` (a new box).
 
 **The desk box** (an ESP32-S3 with a screen, microphone and speaker): see `box/README.md`.

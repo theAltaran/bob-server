@@ -18,7 +18,7 @@ from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
-from buddy import battery
+from buddy import VERSION, battery
 from buddy import ears as hearing
 from buddy import personality
 from buddy import voice as voices
@@ -333,6 +333,10 @@ class Hub:
         middle = statistics.median(readings)  # talking makes the voltage dip for a moment
         return {"percent": battery.percent(middle), "volts": round(middle / 1000, 2), "at": at, "on": any(b.key == key for b in self.boxes)}
 
+    def version(self, key: int) -> str:
+        """A connected box's version, or "" if it isn't connected or hasn't said."""
+        return next((b.version for b in self.boxes if b.key == key), "")
+
     def tell_battery(self, who: Who) -> None:
         got = self.battery(who.key)
         if got:
@@ -378,7 +382,7 @@ class Hub:
             self.buddy(person["id"])  # so reminders ring even before they open the page
         threading.Thread(target=_check_homes, args=(self._store, self.accounts.people()), daemon=True).start()
         server = await asyncio.start_server(self.web.handle, host, port, limit=16 * 1024)
-        log.info("chat page on port %d", port)
+        log.info("version %s, chat page on port %d", VERSION, port)
         if self.accounts.setup_code:
             log.warning("no accounts yet. Open the page and make yours with this setup code: %s", self.accounts.setup_code)
         async with server:
