@@ -9,6 +9,7 @@ import pytest
 
 from buddy.app import Hub
 from buddy.brain import BrainError
+from buddy.mind import Mind
 from buddy.store import Store
 
 
@@ -42,6 +43,9 @@ class FakeWake:
     def feed(self, samples):
         return ["hey"] if samples == b"hey bob!" else []
 
+    def sounds_like(self, samples):
+        return []
+
 
 class FakeVoice:
     default = "one"
@@ -63,7 +67,8 @@ COOKIE = {}  # signed in as the first person
 
 @pytest.fixture
 async def site(tmp_path):
-    hub = Hub(Store(tmp_path / "b.db"), lambda store: FakeBrain(), name="<Bud>", voice=FakeVoice(), ears=FakeEars(), wake=FakeWake(), domains=("mine.org",))
+    store = Store(tmp_path / "b.db")
+    hub = Hub(store, lambda store: FakeBrain(), mind=Mind(store, "http://ollama:11434", "small:3b"), name="<Bud>", voice=FakeVoice(), ears=FakeEars(), wake=FakeWake(), domains=("mine.org",))
     COOKIE["Cookie"] = "bob_session=" + hub.accounts.setup(hub.accounts.setup_code, "Al", "correct horse", "")
     server = await asyncio.start_server(hub.web.handle, "127.0.0.1", 0)
     buddy = hub.buddy(1)

@@ -1,4 +1,4 @@
-"""The brain: a small local model behind two narrow, schema-checked calls.
+"""The brain: a language model (see mind.py) behind two narrow, schema-checked calls.
 
 1. `understand`: what does this message ask for, and does it state anything worth remembering?
 2. `chat`: an ordinary reply, with a separate private thought and a face.
@@ -9,11 +9,11 @@ never claims to have done something it didn't.
 
 import json
 import re
-import urllib.request
 from datetime import datetime
 
 from buddy import battery, personality
 from buddy.home import Home, is_order, is_rule, needs_asking, request_in, scene_for, seen, worth_rephrasing
+from buddy.mind import BrainError, Mind
 from buddy.store import Store, best_match, words
 from buddy.when import parse_repeat, parse_when, say_when
 
@@ -126,16 +126,9 @@ def _only_time(text: str) -> str | None:
     return rest if _TIME_WORDS.fullmatch(rest) else None
 
 
-class BrainError(Exception):
-    """The model could not be reached or gave nothing usable."""
-
-
 class Brain:
-    def __init__(self, store: Store, *, url: str, model: str, name: str, timeout: float = 90,
-                 home: Home | None = None) -> None:
-        self.store, self.model, self.name = store, model, name
-        self._url = url.rstrip("/") + "/api/chat"
-        self._timeout = timeout
+    def __init__(self, store: Store, mind: Mind, *, name: str, home: Home | None = None) -> None:
+        self.store, self._mind, self.name = store, mind, name
         self.scene = ""  # what the stick figures should act out for the last message, see show.js
         self._waiting: str | None = None  # a reminder that still needs a time
         self._asked: str | None = None  # a request with a gap in it, waiting for "what about?"
@@ -144,17 +137,7 @@ class Brain:
         self._confirm: str | None = None  # something in the house, waiting for a yes
 
     def _ask(self, messages: list[dict], schema: dict, temperature: float) -> dict:
-        body = {"model": self.model, "messages": messages, "stream": False, "format": schema, "think": False,
-                "keep_alive": "15m", "options": {"temperature": temperature, "num_predict": 400, "num_ctx": 8192}}
-        request = urllib.request.Request(self._url, json.dumps(body).encode(), {"Content-Type": "application/json"})
-        try:
-            with urllib.request.urlopen(request, timeout=self._timeout) as response:
-                data = json.loads(json.load(response)["message"]["content"])
-        except (OSError, ValueError, KeyError) as exc:
-            raise BrainError(f"{type(exc).__name__}: {exc}") from exc
-        if not isinstance(data, dict):
-            raise BrainError("model returned something other than an object")
-        return data
+        return self._mind.ask(messages, schema, temperature)
 
     # --- call 1: what do they want? ---
 

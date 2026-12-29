@@ -3,6 +3,13 @@
 The server and the desk box share one version number and are released together. Up to 0.6 they were only counted for the box,
 as "revision 6" and so on; the numbers here are the same ones with 0. in front.
 
+## 0.8.1
+- Settings has an AI tab, for admins: boB can think with Ollama or with OpenAI, and which model. It's one choice for everyone. The other one's settings are kept, to switch back.
+- Once a day the server looks for new models, on Ollama and OpenAI. It only updates the list, never the model in use.
+- Everyone can see on the Main tab which AI that is, and whether what they say goes to OpenAI.
+- boB no longer cuts himself off when his own voice sounds like "stop" to his microphone.
+- `OLLAMA_URL` and `OLLAMA_MODEL` in `.env` are only read the first time, and can be removed after that.
+
 ## 0.8 "Little Brother"
 - Runs on Freenove's 2.8" black ESP32-S3 display too, with or without a touch screen: `freenove_esp32-s3_black_2-8in`. Without one, a
   short press of BOOT is the tap.

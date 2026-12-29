@@ -97,7 +97,7 @@ _opener = urllib.request.build_opener(_NoRedirects)
 _MAX_ANSWER = 2_000_000
 
 
-def tidy_address(text: str) -> str | None:
+def tidy_address(text: str, usual: int = 8123) -> str | None:
     """"192.168.1.5" or a link copied from the browser as "http://192.168.1.5:8123", or None if it isn't an address."""
     text = text.strip()
     guessed = "://" not in text
@@ -113,7 +113,7 @@ def tidy_address(text: str) -> str | None:
         if re.search(r"\.[a-z][a-z0-9-]*$", host) and not host.endswith((".local", ".lan", ".home.arpa")):
             scheme = "https"
         else:
-            port = 8123
+            port = usual
     return f"{scheme}://" + (f"[{host}]" if ":" in host else host) + (f":{port}" if port else "")
 
 

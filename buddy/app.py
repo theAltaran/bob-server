@@ -28,6 +28,7 @@ from buddy.brain import Brain, BrainError
 from buddy.fleet import Fleet
 from buddy.floor import Floor
 from buddy.home import Home, connected, protected, tidy_address
+from buddy.mind import Mind
 from buddy.store import Store
 from buddy.web import Web
 from buddy.when import next_repeat, say_when
@@ -142,7 +143,7 @@ class Buddy:
                 got = await asyncio.to_thread(self.brain.answer, {**message, "home": may_use_home()}, self.now())
             except BrainError as exc:
                 log.warning("brain: %s", exc)
-                shown = self.say("notice", "I can't reach my brain right now. Is Ollama running? Try me again in a minute.")
+                shown = self.say("notice", exc.tell)
                 self.react("confused", "brain not found")
             except Exception:
                 log.exception("could not answer")
@@ -200,13 +201,13 @@ class Buddy:
 class Hub:
     """Everyone's boBs, and what they share: the accounts, the web server, the voice and the ears."""
 
-    def __init__(self, store: Store, make_brain: Callable[[Store], Brain], *, name: str, voice: "voices.Voices | None" = None,
+    def __init__(self, store: Store, make_brain: Callable[[Store], Brain], *, mind: Mind, name: str, voice: "voices.Voices | None" = None,
                  ears: "hearing.Ears | None" = None, wake: "waking.Wake | None" = None, domains: tuple[str, ...] = ()) -> None:
         self.accounts = Accounts(store)
         self.floor, self.fleet = Floor(), Fleet(store)
         self.boxes: set = set()  # the desk boxes connected now
         self._batteries: dict[int, tuple[deque[int], int]] = {}  # by key: the last few millivolts, and when
-        self.voice, self.ears, self.wake = voice, ears, wake
+        self.mind, self.voice, self.ears, self.wake = mind, voice, ears, wake
         self.web = Web(self, name=name, domains=domains)
         self._store, self._make_brain = store, make_brain
         self._buddies: dict[int, tuple[Buddy, asyncio.Task]] = {}
@@ -407,6 +408,14 @@ class Hub:
                     log.exception("tick failed")
             await asyncio.sleep(1)
 
+    async def look_for_models(self) -> None:
+        while True:
+            try:
+                await asyncio.to_thread(self.mind.look)  # only really looks once a day
+            except Exception:
+                log.exception("looking for models failed")
+            await asyncio.sleep(3600)
+
     async def run(self, host: str, port: int) -> None:
         for person in self.accounts.people():
             self.buddy(person["id"])  # so reminders ring even before they open the page
@@ -416,7 +425,11 @@ class Hub:
         if self.accounts.setup_code:
             log.warning("no accounts yet. Open the page and make yours with this setup code: %s", self.accounts.setup_code)
         async with server:
-            await self.tick()
+            looking = asyncio.create_task(self.look_for_models())  # kept, or it could be thrown away
+            try:
+                await self.tick()
+            finally:
+                looking.cancel()
 
 
 def _reset_password(store: Store, name: str) -> None:
@@ -450,8 +463,8 @@ def main() -> None:
     store = Store(data / "buddy.db")
     if len(sys.argv) == 3 and sys.argv[1] == "reset-password":
         return _reset_password(store, sys.argv[2])
-    make_brain = lambda view: Brain(view, url=env.get("OLLAMA_URL", "http://127.0.0.1:11434"), model=env.get("OLLAMA_MODEL", "qwen2.5:3b"), name=_NAME, home=connected(view))
-    hub = Hub(store, make_brain, name=_NAME, voice=voices.load("voices", env.get("BUDDY_DEFAULT_VOICE", "").strip() or "en_US-ryan-medium"),
+    mind = Mind(store, env.get("OLLAMA_URL", "http://127.0.0.1:11434"), env.get("OLLAMA_MODEL", "qwen2.5:3b"))
+    hub = Hub(store, lambda view: Brain(view, mind, name=_NAME, home=connected(view)), mind=mind, name=_NAME, voice=voices.load("voices", env.get("BUDDY_DEFAULT_VOICE", "").strip() or "en_US-ryan-medium"),
               ears=hearing.load("ears"), wake=waking.load("wake"),
               domains=tuple(d.strip(" .") for d in env.get("BUDDY_DOMAINS", "").lower().split(",") if d.strip(" .")))
     asyncio.run(hub.run("0.0.0.0", _PORT))

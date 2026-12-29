@@ -47,7 +47,8 @@ const Settings = (() => {
     const mine = Intl.DateTimeFormat().resolvedOptions().timeZone, zones = new Set([me.timezone, mine, ...(Intl.supportedValuesOf?.("timeZone") || [])]);
     const zone = choice("Time zone, for reminders and the time of day", [...zones].sort().map(z => [z, z.replaceAll("_", " ") + (z === mine ? " (this browser's)" : "")]), me.timezone);
     zone.input.onchange = () => act("/account/timezone", { zone: zone.input.value }, "Time zone changed.");
-    $("setMain").replaceChildren(el("p", "status", `Signed in as ${me.name}${me.admin ? " (admin)" : ""} · boB ${me.version} “${me.versionName}”`), out, zone,
+    $("setMain").replaceChildren(el("p", "status", `Signed in as ${me.name}${me.admin ? " (admin)" : ""} · boB ${me.version}${me.versionName && ` “${me.versionName}”`}`), out,
+      el("p", "status", `boB thinks with ${me.ai.name}, ${me.ai.model}.` + (me.ai.name === "OpenAI" ? " What you say to him, and what he remembers about you, is sent to OpenAI." : "")), zone,
       more("Change password", form([old, fresh], "Change password", () =>
         act("/account/password", { old: old.input.value, new: fresh.input.value }, "Password changed. Your other browsers were signed out."))));
   }
@@ -114,6 +115,56 @@ const Settings = (() => {
       })));
     }
     $("setHome").replaceChildren(...list);
+  }
+  // --- which AI, for everyone ---
+  function ai() {
+    show("s-ai", me.admin);
+    if (!me.admin) return;
+    const now = me.ai, actives = {};
+    const card = (provider, title, about, before, url, after) => {
+      const using = now.provider === provider, item = el("div", "item"), had = now[provider].model;
+      const model = choice("Model", [], had), looked = el("small"), list = button("Look for new models now", async () => {
+        say("Looking for models…"); list.disabled = true;
+        try { const names = (await post("/ai/models", { provider, url: url() })).models; fill({ names, at: Date.now() / 1000 }); say(`Found ${names.length} models.`); }
+        catch (err) { say(err.message, true); }
+        finally { list.disabled = false; }
+      });
+      const fill = found => {
+        const picked = model.input.value || had, names = [...new Set([had, ...(found?.names || [])].filter(Boolean))];
+        const options = names.map(n => [n, n]);
+        if (!picked) options.unshift(["", names.length ? "Pick one" : "No list yet"]);
+        model.input.replaceChildren(...options.map(([value, text]) => { const o = el("option", "", text); o.value = value; o.selected = value === picked; return o; }));
+        looked.textContent = found ? `List from ${when(found.at)}. boB looks for new ones once a day.` : "";
+      };
+      const save = async active => {
+        say("Trying it out…");
+        for (const a of Object.values(actives)) a.input.disabled = true;  // one at a time
+        try { await post("/ai", { provider, url: url(), model: model.input.value, active }); }
+        catch (err) {  // keep what was typed
+          for (const [p, a] of Object.entries(actives)) { a.input.disabled = false; a.input.checked = p === now.provider; }
+          return say(err.message, true);
+        }
+        await load(); say(me.ai.provider === provider ? `Saved. Everyone's boB thinks with ${me.ai.name}, ${me.ai.model}.` : `Saved. Tick Active to use it.`);
+      };
+      const active = actives[provider] = check("Active", using, () => save(true));
+      active.input.type = "radio"; active.input.name = "ai"; active.input.checked = using; active.input.setAttribute("aria-label", `Use ${title}`);
+      const head = el("div", "row"); head.append(el("strong", "", title), active);
+      fill(now.models[provider]);
+      item.append(head, el("small", "", about), ...before, form([...after, model, looked, list], "Save", () => save(using)));
+      return item;
+    };
+    const url = input("Address", "text", "off"), key = input(now.openai.key ? "New API key (one is saved)" : "API key", "password", "off");
+    url.input.maxLength = 300; url.input.value = now.ollama.url; url.input.placeholder = "http://192.168.1.20:11434"; url.input.autocapitalize = "off"; url.input.spellcheck = false;
+    key.input.maxLength = 500; key.input.placeholder = "sk-…";
+    const keys = [form([key], "Save key", async () => {
+      say("Checking the key with OpenAI…");
+      try { await post("/ai/key", { key: key.input.value }); } catch (err) { return say(err.message, true); }
+      await load(); say("Key saved." + (me.ai.provider === "openai" ? "" : " Now pick a model and tick Active."));
+    })];
+    if (now.openai.key) keys.push(button("Forget the key", () => confirm("Forget the OpenAI key?" + (now.provider === "openai" ? " boB goes back to Ollama." : "")) && act("/ai/key/delete", {}, "Forgotten.")));
+    $("setAi").replaceChildren(el("p", "status", `Everyone's boB thinks with ${now.name}, ${now.model}.`),
+      card("ollama", "Ollama", "Runs on your own network. Nothing you say is sent to an AI company.", [], () => url.input.value, [url]),
+      card("openai", "OpenAI", "Usually smarter, but it costs money for each message, on your OpenAI account. What people type or say to boB (as text), recent chat and what he remembers about them is sent to OpenAI. Get a key at platform.openai.com, under API keys. A ChatGPT subscription doesn't include this.", keys, () => "", []));
   }
   // --- desk boxes ---
   const level = b => !b ? "" : b.percent === null ? "No battery" : `Battery about ${b.percent}% (${b.volts.toFixed(2)} V)`;
@@ -212,10 +263,10 @@ const Settings = (() => {
     if (r.status === 401) return location.reload();
     if (!r.ok) throw new Error("Couldn't load your settings.");
     me = await r.json();
-    account(); voice(); character(); home(); devices(); people();
+    account(); voice(); character(); home(); ai(); devices(); people();
   }
   $("openSettings").onclick = () => { say(""); open($("s-main")); box.showModal(); load().catch(err => say(err.message, true)); };
   $("closeSettings").onclick = () => box.close();
-  box.onclose = () => { $("setDevices").replaceChildren(); $("setHome").replaceChildren(); };  // don't leave a new key or a typed token on the page
+  box.onclose = () => { $("setDevices").replaceChildren(); $("setHome").replaceChildren(); $("setAi").replaceChildren(); };  // don't leave a new key or a typed token on the page
   return { load, changed };
 })();

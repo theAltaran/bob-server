@@ -129,6 +129,26 @@ async def test_a_tap_stops_him_talking(desk, monkeypatch):
     assert box.sound == sound
 
 
+async def test_his_own_voice_does_not_stop_him(desk, monkeypatch):
+    buddy, port, box = desk
+    out = io.BytesIO()
+    with wave.open(out, "wb") as f:
+        f.setparams((1, 2, 16000, 0, "NONE", ""))
+        f.writeframes(bytes(16000 * 2 * 5))
+    monkeypatch.setattr(buddy.hub.voice, "say", lambda *a: out.getvalue(), raising=False)
+    monkeypatch.setattr(buddy.hub.wake, "sounds_like", lambda sound: [("stop", 0.2)] if len(sound) == 160000 else [], raising=False)
+    monkeypatch.setattr(buddy.hub.wake, "feed", lambda data: ["stop"] if data == LOUD else [], raising=False)
+    message = buddy.store.add_message("buddy", "A sentence that sounds like something else.")
+    next(iter(buddy.hub.boxes))._talks.put_nowait((message["id"], False))
+    await until(lambda: box.states()[-1:] == ["talking"] and box.sound)
+    box.send(LOUD)
+    await asyncio.sleep(0.3)
+    assert box.states()[-1] == "talking" and {"t": "hush"} not in box.told
+    await asyncio.sleep(1.4)  # by now it's someone else
+    box.send(LOUD)
+    await until(lambda: {"t": "hush"} in box.told and box.states()[-1] == "idle")
+
+
 async def test_only_devices_may_connect_and_only_while_allowed(desk):
     buddy, port, box = desk
     for headers in (None, {}, {"Authorization": "Bearer bob_wrong"}):

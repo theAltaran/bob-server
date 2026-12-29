@@ -53,7 +53,7 @@ async def test_time_zones(site):
 
 def test_reminders_use_the_persons_own_time(tmp_path):
     store = Store(tmp_path / "b.db")
-    brain = Brain(store, url="http://x", model="m", name="Bud")
+    brain = Brain(store, None, name="Bud")
     brain._ask = lambda *a: {"intent": "add_reminder", "subject": "tea", "items": [], "list": "", "facts": []}
     for zone in ("Asia/Tokyo", "America/Los_Angeles"):
         tz = ZoneInfo(zone)
@@ -74,12 +74,12 @@ async def test_personality_is_saved_and_checked(site):
     sam, theirs = await add(port, "Sam")
     assert (await account(port, theirs))["personality"]["now"] == personality.PLAIN
     await request(port, "POST", "/people/delete", {"id": sam})
-    assert buddy.store._all("SELECT DISTINCT user FROM settings") == [{"user": 1}]
+    assert buddy.store._all("SELECT DISTINCT user FROM settings WHERE user > 0") == [{"user": 1}]
 
 
 def test_personality_reaches_the_model_and_the_ready_made_answers(tmp_path):
     store = Store(tmp_path / "b.db")
-    brain = Brain(store, url="http://x", model="m", name="Bud")
+    brain = Brain(store, None, name="Bud")
     asked = []
 
     def ask(messages, schema, temperature):

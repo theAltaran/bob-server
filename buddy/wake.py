@@ -12,6 +12,7 @@ log = logging.getLogger("buddy.wake")
 STEP = 1280  # samples per step: 80 ms at 16 kHz
 _HEY_FRAMES, _STOP_FRAMES = 16, 6
 _HEY, _STOP = 0.5, 0.5  # how sure to be. The page ignores "stop" unless boB is talking
+_MAYBE = {"hey": 0.03, "stop": 0.003}  # through a speaker and back into a microphone, anything above this could pass for the word
 _REST = 1.5  # seconds before the same word counts again
 
 
@@ -57,11 +58,27 @@ class Listener:
 
     def feed(self, samples: bytes) -> list[str]:
         """Words that were just said."""
-        np, heard = self._np, []
+        heard = []
+        for _, scores in self._scores(samples):
+            for word, cutoff in (("hey", _HEY), ("stop", _STOP)):
+                now = time.monotonic()
+                if scores[word] > cutoff and now - self._last[word] > _REST:
+                    self._last[word] = now
+                    heard.append(word)
+        return heard
+
+    def sounds_like(self, samples: bytes) -> list[tuple[str, float]]:
+        """For what boB is about to say himself: which words it could be taken for, and how many seconds in."""
+        return [(word, at) for at, scores in self._scores(samples) for word in scores if scores[word] > _MAYBE[word]]
+
+    def _scores(self, samples: bytes):
+        """How much each 80 ms sounds like each word, and when it ended."""
+        np, at = self._np, (480 - len(self._sound)) / 16000
         self._sound = np.concatenate([self._sound, np.frombuffer(samples, "<i2").astype("float32")])
         while len(self._sound) >= 480 + STEP:
             mel = self._wake.mel(self._sound[None, : 480 + STEP]).reshape(-1, 32) / 10 + 2
             self._sound = self._sound[STEP:]
+            at += STEP / 16000
             self._mel = np.concatenate([self._mel, mel])[-76:]
             if len(self._mel) < 76:
                 continue
@@ -69,13 +86,7 @@ class Listener:
             self._frames = np.concatenate([self._frames, frame])[-_HEY_FRAMES:]
             if len(self._frames) < _HEY_FRAMES:
                 continue
-            for word, score, cutoff in (("hey", float(self._wake.hey(self._frames[None]).ravel()[0]), _HEY),
-                                        ("stop", self._wake.stop(self._frames[-_STOP_FRAMES:]), _STOP)):
-                now = time.monotonic()
-                if score > cutoff and now - self._last[word] > _REST:
-                    self._last[word] = now
-                    heard.append(word)
-        return heard
+            yield at, {"hey": float(self._wake.hey(self._frames[None]).ravel()[0]), "stop": self._wake.stop(self._frames[-_STOP_FRAMES:])}
 
 
 def load(folder: str) -> Wake | None:

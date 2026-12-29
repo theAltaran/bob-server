@@ -219,6 +219,17 @@ class Web:
         elif path == "/account/keys/delete":
             accounts.delete_key(who, _id(data))
             hub.changed(who.user)
+        elif path in ("/ai", "/ai/models", "/ai/key", "/ai/key/delete"):
+            if not who.admin:
+                raise _HttpError(403, "Only an admin can do that.")
+            if path == "/ai/key/delete":
+                hub.mind.forget_key()
+            elif path == "/ai/key":
+                await asyncio.to_thread(hub.mind.save_key, _text(data, "key"))
+            elif path == "/ai":
+                await asyncio.to_thread(hub.mind.save, _text(data, "provider"), _text(data, "url"), _text(data, "model"), data.get("active") is True)
+            else:
+                reply["models"] = await asyncio.to_thread(hub.mind.models, _text(data, "provider"), _text(data, "url"))
         elif path == "/boxes/send":
             await hub.send_update(who, None if data.get("all") is True else _id(data))
         elif path == "/people":
@@ -239,7 +250,7 @@ class Web:
         accounts = self._hub.accounts
         return {"version": VERSION, "id": who.user, "name": who.name, "admin": who.admin, "permissions": sorted(who.permissions), "all": PERMISSIONS,
                 "deviceAll": {k: v for k, v in KEY_PERMISSIONS.items() if who.can(k)}, "keys": accounts.keys(who), "versionName": VERSION_NAME, "boxes": [b for b in self._hub.boxes_known() if who.admin or b["user"] == who.user], "home": self._hub.home(who), **self._hub.likes(who),
-                "people": accounts.people() if who.admin else None}
+                "people": accounts.people() if who.admin else None, "ai": self._hub.mind.about(who.admin)}
 
     async def _wake(self, who, headers, reader, writer) -> None:
         """A WebSocket: microphone sound comes in, "hey" and "stop" go out."""

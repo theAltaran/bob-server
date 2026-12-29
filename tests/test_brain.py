@@ -13,7 +13,7 @@ NOW = datetime(2026, 12, 28, 14, 30)
 @pytest.fixture
 def ask(tmp_path):
     store = Store(tmp_path / "b.db")
-    brain = Brain(store, url="http://x", model="m", name="Bud")
+    brain = Brain(store, None, name="Bud")
 
     def run(text, *replies, **meant):
         queue = [{"intent": "chat", "subject": "", "items": [], "list": "", "facts": [], **meant}, *replies]
@@ -85,7 +85,7 @@ def test_facts_read_back_naturally():
 def test_confused_face_is_kept_for_real_confusion(ask):
     ask.store.add_message("me", "x")
     for reply, face in (("Atoms make up everything!", "happy"), ("Sorry, I don't know.", "confused")):
-        brain = Brain(ask.store, url="http://x", model="m", name="Bud")
+        brain = Brain(ask.store, None, name="Bud")
         brain._ask = lambda *a, r=reply: {"reply": r, "thought": "t", "face": "confused"}
         assert brain.chat("hi", NOW, 99)["face"] == face
 
@@ -114,7 +114,7 @@ def test_small_talk_copied_as_a_fact_is_dropped(ask):
 def test_scenes_for_memory_lists_and_reminders(tmp_path):
     from pathlib import Path
     store, now = Store(tmp_path / "b.db"), NOW
-    brain, seen = Brain(store, url="http://x", model="m", name="Bud"), []
+    brain, seen = Brain(store, None, name="Bud"), []
 
     def do(text, **meant):
         queue = [{"intent": "chat", "subject": "", "items": [], "list": "", "facts": [], **meant}, talk("ok")]

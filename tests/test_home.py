@@ -47,7 +47,7 @@ def house(tmp_path):
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{server.server_port}"
     store = Store(tmp_path / "b.db")
-    brain = Brain(store, url="http://x", model="m", name="boB", home=Home(url, "good"))
+    brain = Brain(store, None, name="boB", home=Home(url, "good"))
     brain._ask = lambda messages, schema, t: {"intent": "chat", "subject": "", "items": [], "list": "", "facts": [],
                                               "reply": "chat", "thought": "", "face": "happy"}
 

@@ -29,6 +29,7 @@ _RECENT = 13  # pieces to judge whether someone is talking
 _FOLLOWS = 8  # answers in a row without "Hey Bob", or a television could keep boB talking all night
 _EVERY = 3  # seconds from one alarm chime to the next
 _AHEAD = 1.5  # seconds of speech to have waiting on the box: enough for a Wi-Fi hiccup
+_ECHO = 0.3, 1.2  # seconds before and after boB says something like "stop" that hearing it is likely himself
 _MIC_GAIN = 7  # steps of 6 dB, 0 to 7. This microphone is quiet: speech across a desk measured 0.002 at 4
 _NAME = re.compile(r"^\W*(?:(?:hey|hay|hi|okay|a)\W+)?(?:bob|bobby|bobbie|bub|baub)\b[\s,.!?]*", re.I)
 _ASKING = re.compile(r"\?[^\w.!]*$")  # ends with a question
@@ -49,6 +50,7 @@ class Box:
         self._claiming: asyncio.Task | None = None  # heard "Hey Bob", and finding out whether another box is nearer
         self._job: asyncio.Task | None = None  # working out what was said, or talking
         self._talks: asyncio.Queue[tuple[int, bool]] = asyncio.Queue()
+        self._own: list[tuple[str, float]] = []  # when boB's own voice will sound like "stop" or "hey Bob"
         self._mood, self._busy = "content", False
         self._alarm = ""  # which part of an alarm is sounding: "words", "bell" or neither
         self._bell_since = 0.0
@@ -138,6 +140,7 @@ class Box:
             if self._state == "talking" and self._alarm:
                 self._hub.buddy(self._who.user).quiet()
             if self._state == "talking":
+                log.info("%s was tapped and went quiet", self._who.device)
                 await self._hush()
             elif self._state == "listening":
                 await self._finish()
@@ -154,6 +157,9 @@ class Box:
         self._heard = time.monotonic()
         if self._listener:
             for word in await asyncio.to_thread(self._listener.feed, data):
+                if self._state == "talking" and any(word == own and -_ECHO[0] < time.monotonic() - at < _ECHO[1] for own, at in self._own):
+                    log.info("%s took no notice of its own voice, which sounded like %r", self._who.device, word)
+                    continue
                 if word == "stop" and self._state == "talking":
                     if self._alarm == "words":
                         continue  # likely boB himself: reading out "walk the dog" sounds like it
@@ -161,6 +167,7 @@ class Box:
                         if time.monotonic() - self._bell_since < 1:
                             continue  # the end of those words
                         self._hub.buddy(self._who.user).quiet()
+                    log.info("%s heard \"stop\" and went quiet", self._who.device)
                     await self._hush()
                 elif word == "hey" and self._state in ("idle", "talking"):
                     if self._claiming is None or self._claiming.done():
@@ -293,7 +300,8 @@ class Box:
         """Say a message, a sentence at a time, never getting far ahead of the speaker."""
         self._alarm = "words" if alarm else ""
         await self._set("talking")
-        until = time.monotonic()
+        until, self._own = time.monotonic(), []
+        double = self._hub.wake.listener() if self._listener else None  # hears it all before the microphone does
 
         async def play(sound: bytes) -> None:
             nonlocal until
@@ -303,7 +311,13 @@ class Box:
                 await self._send(_BINARY, b"A" + piece)
                 await asyncio.sleep(max(0, until - time.monotonic() - _AHEAD))
 
+        async def expect(sound: bytes) -> None:
+            if double:
+                found, start = await asyncio.to_thread(double.sounds_like, sound), max(until, time.monotonic())
+                self._own += [(word, start + at) for word, at in found]
+
         try:
+            await expect(bytes(4 * RATE + RATE // 2))  # it needs two seconds before it can judge
             if alarm:
                 await play(_chime())
             n, parts = 0, 1
@@ -311,8 +325,11 @@ class Box:
                 got = await self._hub.speak(self._who, message, n)
                 if got is None:
                     break
-                await play(await asyncio.to_thread(_samples, got[0]))
+                sound = await asyncio.to_thread(_samples, got[0])
+                await expect(sound)
+                await play(sound)
                 parts, n = got[1], n + 1
+            await expect(bytes(2 * RATE))  # the last word can be noticed a moment late
             await asyncio.sleep(max(0, until - time.monotonic() + 0.3))
         except OSError:
             raise

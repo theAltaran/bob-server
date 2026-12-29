@@ -1,6 +1,6 @@
 # bob-server
 
-boB as a web page on a home server: chat, memory, reminders and lists. Python, using a local Ollama model, with a built-in
+boB as a web page on a home server: chat, memory, reminders and lists. Python, using a local Ollama model or OpenAI, with a built-in
 voice (Piper, on the processor). Each person picks a voice, a personality and their time zone in Settings.
 It listens with Whisper, also on the processor. The microphone needs an https:// address.
 `wake/` holds the "Hey Bob" and "stop" models.
@@ -13,11 +13,16 @@ The code and settings (`.env`) are in this folder. The memory, `buddy.db`, is in
     docker compose down              # stop
 
 **Moving it:** run `docker compose down`, copy this folder (including the hidden `.env`) and the `DATA_DIR`
-folder to a machine with Docker, set `DATA_DIR` to its new place, and start it. The data must be owned by user 1000. If Ollama moves too, update `OLLAMA_URL`.
+folder to a machine with Docker, set `DATA_DIR` to its new place, and start it. The data must be owned by user 1000. If Ollama moves too, change its address in Settings > AI.
 
 **Home Assistant.** Each person connects their own under Settings > Home Assistant, if an admin lets them use it: its address, and
 preferably a non-admin user's long-lived token. In Home Assistant, expose devices under Settings > Voice assistants > Expose.
 The token is stored unencrypted in the memory file in `DATA_DIR`, and is never shown again or sent to a browser.
+
+**The AI.** An admin picks it in Settings > AI, for everyone: Ollama (its address as seen from inside the container, so not 127.0.0.1, and a model
+it has already pulled) or OpenAI (an API key and a model). A new choice is tried before it's saved, and the lists of models are updated once a day. With OpenAI, the text of what people say, recent chat
+and what boB remembers about them is sent there; sound never is. The key is stored unencrypted in the memory file in `DATA_DIR`, and is
+never shown again or sent to a browser.
 
 **Personalities** are in `buddy/personality.py`: add a line there for a new one. **Voices** are [Piper](https://huggingface.co/rhasspy/piper-voices)
 models: add one to the `Dockerfile`, and its name to `LABELS` in `buddy/voice.py`. Alba is CC BY 4.0, Cori is CC BY 4.0 and the Northern
