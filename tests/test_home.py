@@ -37,8 +37,8 @@ def house(tmp_path):
     brain._ask = lambda messages, schema, t: {"intent": "chat", "subject": "", "items": [], "list": "", "facts": [],
                                               "reply": "chat", "thought": "", "face": "happy"}
 
-    def say(text, unsure=False):
-        return brain.answer({**store.add_message("me", text), "unsure": unsure}, datetime(2026, 12, 28, 14))["reply"]
+    def say(text, unsure=False, allowed=True):
+        return brain.answer({**store.add_message("me", text), "unsure": unsure, "home": allowed}, datetime(2026, 12, 28, 14))["reply"]
 
     say.asked, say.state, say.brain, say.url = asked, state, brain, url
     yield say
@@ -81,11 +81,11 @@ def test_failures_never_sound_like_success(house):
     assert house("is the party on") == "chat"
     house.state.update(code="no_valid_targets", speech="Sorry, I am not aware of any device called tv")
     assert "not aware" in house("turn on the tv")
-    house.brain.home = Home(house.url, "bad")
+    house.brain._link = Home(house.url, "bad")
     assert "didn't accept my key" in house("turn on the tv")
-    house.brain.home = Home("http://127.0.0.1:1", "good")
+    house.brain._link = Home("http://127.0.0.1:1", "good")
     assert "didn't get an answer" in house("turn on the tv")
-    house.brain.home = None
+    house.brain._link = None
     assert house("turn on the tv") == "chat"
 
 
@@ -97,7 +97,7 @@ def test_can_you_see(house):
 
 
 def test_protected_device_is_only_changed_by_name(house):
-    house.brain.home.protect = ("Tank 1",)
+    house.brain._link.protect = ("Tank 1",)
     for text in ("turn off all the lights", "switch everything off", "turn all lights on"):
         assert "protected" in house(text)
     assert house.asked == []
@@ -109,7 +109,7 @@ def test_protected_device_is_only_changed_by_name(house):
     assert "Should I do it?" in house("turn off tank1")
     house("yes")
     assert house.asked[-1] == "turn off tank1"
-    house.brain.home = Home("http://127.0.0.1:1", "good", protect=("Tank 1",))
+    house.brain._link = Home("http://127.0.0.1:1", "good", protect=("Tank 1",))
     assert "protected" in house("turn off the office lights")  # can't check, so leaves it alone
 
 
@@ -123,7 +123,7 @@ def test_rephrased_changes_are_confirmed_and_never_add_devices(house):
 
 
 def test_rules_and_unclear_orders_change_nothing(house):
-    house.brain.home.protect = ("Tank 1",)
+    house.brain._link.protect = ("Tank 1",)
     assert "Protected from group commands right now: Tank 1" in house("if I say all the lights, never turn off tank1")
     house.brain._ask = lambda *a: {"request": ""}
     assert "nothing changed" in house("make the bar lamp dimmer")
@@ -143,3 +143,11 @@ def test_stick_figures_only_act_out_what_happened(house):
     assert scene("remind me to eat in 5 minutes") == ""  # the stand-in model calls everything chat
     house.state.update(kind="error", code="no_valid_targets", speech="No such light")
     assert scene("turn on the kitchen light") == ""
+
+
+def test_people_without_permission_never_reach_the_house(house):
+    assert house("turn on the kitchen light", allowed=False) == "chat"
+    assert "Should I do it?" in house("turn off all the lights")
+    assert house("yes", allowed=False) == "chat"  # can't approve someone else's request
+    assert house("yes") == "chat"  # and that cleared it
+    assert house.asked == []

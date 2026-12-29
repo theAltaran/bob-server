@@ -115,7 +115,8 @@ class Brain:
         self._timeout = timeout
         self.scene = ""  # what the stick figures should act out for the last message, see show.js
         self._waiting: str | None = None  # a reminder that still needs a time
-        self.home = home
+        self._link = home
+        self.home: Home | None = None  # the house, while answering someone who is allowed to use it
         self._confirm: str | None = None  # something in the house, waiting for a yes
 
     def _ask(self, messages: list[dict], schema: dict, temperature: float) -> dict:
@@ -193,8 +194,11 @@ class Brain:
     # --- the two together ---
 
     def answer(self, message: dict, now: datetime) -> dict:
-        """Reply to `message`, a row already saved in the store."""
+        """Reply to `message`, a row already saved in the store. It only reaches the house if message["home"] is True."""
         self.scene = ""
+        self.home = self._link if message.get("home") is True else None
+        if self.home is None:
+            self._confirm = None  # a "yes" must come from someone allowed to say it
         return {**self._answer(message, now), "scene": self.scene}
 
     def _answer(self, message: dict, now: datetime) -> dict:

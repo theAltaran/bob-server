@@ -4,12 +4,14 @@ from datetime import datetime
 
 import pytest
 
-from buddy.app import Buddy
+from buddy.app import Hub
 from buddy.brain import BrainError
 from buddy.store import Store
 
 
 class FakeBrain:
+    scene = ""
+
     def answer(self, message, now):
         if message["text"] == "boom":
             raise BrainError("offline")
@@ -34,20 +36,27 @@ class FakeVoice:
         return b"RIFF" + sentence.encode()
 
 
+COOKIE = {}  # signed in as the first person
+
+
 @pytest.fixture
 async def site(tmp_path):
-    buddy = Buddy(Store(tmp_path / "b.db"), FakeBrain(), name="<Bud>", voice=FakeVoice(), ears=FakeEars(), wake=FakeWake(), domains=("mine.org",))
-    server = await asyncio.start_server(buddy.web.handle, "127.0.0.1", 0)
-    task = asyncio.create_task(buddy.talk())
+    hub = Hub(Store(tmp_path / "b.db"), lambda store: FakeBrain(), name="<Bud>", voice=FakeVoice(), ears=FakeEars(), wake=FakeWake(), domains=("mine.org",))
+    COOKIE["Cookie"] = "bob_session=" + hub.accounts.setup(hub.accounts.setup_code, "Al", "correct horse", "")
+    server = await asyncio.start_server(hub.web.handle, "127.0.0.1", 0)
+    buddy = hub.buddy(1)
+    buddy.hub = hub
     yield buddy, server.sockets[0].getsockname()[1]
-    task.cancel()
+    for user in list(hub._buddies):
+        hub.forget(user)
     server.close()
 
 
-async def request(port, method, path, data=None, host="bob.local:8080", ctype="application/json"):
+async def request(port, method, path, data=None, host="bob.local:8080", ctype="application/json", headers=None):
     reader, writer = await asyncio.open_connection("127.0.0.1", port)
     body = data if isinstance(data, bytes) else b"" if data is None else json.dumps(data).encode()
-    writer.write(f"{method} {path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: {ctype}\r\nContent-Length: {len(body)}\r\n\r\n".encode() + body)
+    writer.write(f"{method} {path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: {ctype}\r\nContent-Length: {len(body)}\r\n".encode()
+                 + "".join(f"{k}: {v}\r\n" for k, v in (COOKIE if headers is None else headers).items()).encode() + b"\r\n" + body)
     raw = await asyncio.wait_for(reader.read(), 5)
     writer.close()
     return int(raw.split()[1]), raw.decode()
@@ -129,9 +138,9 @@ async def test_messages_can_be_heard_a_sentence_at_a_time(site):
     assert status == 200 and "X-Parts: 2" in raw and raw.endswith("RIFFBob says hi")
     for path in (f"/voice/{mine}/0", f"/voice/{reply}/2", "/voice/999/0", "/voice/x/0"):
         assert (await request(port, "GET", path))[0] == 404
-    buddy.voice = None
+    buddy.hub.voice = None
     assert (await request(port, "GET", f"/voice/{reply}/0"))[0] == 404
-    assert buddy.snapshot()["voice"] is False
+    assert buddy.hub.abilities()["voice"] is False
 
 
 async def test_recordings_become_words_but_are_not_sent_yet(site):
@@ -143,7 +152,7 @@ async def test_recordings_become_words_but_are_not_sent_yet(site):
     assert (await request(port, "POST", "/listen", b"abc", ctype=raw))[0] == 400
     assert (await request(port, "POST", "/listen", b"abcd"))[0] == 415
     assert (await request(port, "POST", "/listen", b"abcd", host="evil.example.com", ctype=raw))[0] == 403
-    buddy.ears = None
+    buddy.hub.ears = None
     assert (await request(port, "POST", "/listen", b"abcd", ctype=raw))[0] == 404
 
 
@@ -152,7 +161,7 @@ async def test_wake_word_socket(site):
 
     async def dial(origin, host="bob.local"):
         reader, writer = await asyncio.open_connection("127.0.0.1", port)
-        writer.write(f"GET /wake HTTP/1.1\r\nHost: {host}\r\nOrigin: {origin}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+        writer.write(f"GET /wake HTTP/1.1\r\nHost: {host}\r\nOrigin: {origin}\r\nCookie: {COOKIE['Cookie']}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
                      "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n".encode())
         return reader, writer, (await reader.readuntil(b"\r\n\r\n")).decode()
 
@@ -166,5 +175,5 @@ async def test_wake_word_socket(site):
     writer.write(frame(b"quiet...") + frame(b"hey bob!") + frame(b"", 8))
     assert await asyncio.wait_for(reader.read(), 5) == b"\x81\x03hey\x88\x00"
     writer.close()
-    buddy.wake = None
+    buddy.hub.wake = None
     assert " 404 " in (await dial("https://bob.local"))[2]

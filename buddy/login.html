@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0d1512">
+<title>__NAME__</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ctext y='26' font-size='26'%3E%F0%9F%90%A2%3C/text%3E%3C/svg%3E">
+<style nonce="__NONCE__">
+:root { --mood: #58c98b; --line: #2a3a34; --ink: #e9f2ed; --dim: #93a89f; color-scheme: dark; }
+* { box-sizing: border-box; margin: 0; }
+[hidden] { display: none !important; }
+body {
+  min-height: 100dvh; display: grid; place-items: center; padding: 20px; color: var(--ink);
+  font: 16px/1.5 ui-rounded, "SF Pro Rounded", "Nunito", system-ui, sans-serif;
+  background: radial-gradient(70% 46% at 50% 0%, #58c98b42, transparent 100%) #0d1512;
+}
+main { width: min(100%, 340px); display: grid; gap: 18px; }
+.screen { aspect-ratio: 25 / 16; border-radius: 22px; border: 12px solid #22302b; background: #0a110e; color: var(--mood); }
+.screen svg { width: 100%; height: 100%; }
+.line { fill: none; stroke: currentColor; stroke-width: 6; stroke-linecap: round; }
+.solid { fill: currentColor; }
+h1 { font-size: 1.3rem; text-align: center; }
+p { color: var(--dim); font-size: .92rem; }
+code { color: var(--ink); overflow-wrap: anywhere; }
+form { display: grid; gap: 14px; }
+label { display: grid; gap: 4px; font-size: .9rem; color: var(--dim); }
+label.check { display: flex; align-items: center; gap: 9px; color: var(--ink); }
+.check input { width: 18px; height: 18px; accent-color: var(--mood); }
+input:not([type=checkbox]) { font: inherit; color: var(--ink); background: #0e1714; border: 1px solid var(--line); border-radius: 14px; padding: 10px 14px; width: 100%; }
+button { font: inherit; font-weight: 650; color: #10170f; background: var(--mood); border: 0; border-radius: 16px; min-height: 46px; cursor: pointer; }
+button:disabled { opacity: .5; }
+:focus-visible { outline: 2px solid var(--mood); outline-offset: 2px; }
+.error { color: #ff9d8f; }
+</style>
+</head>
+<body data-mode="__MODE__">
+<main>
+  <div class="screen"><svg viewBox="0 0 250 160" aria-hidden="true">
+    <ellipse class="solid" cx="80" cy="66" rx="12" ry="16"/><ellipse class="solid" cx="170" cy="66" rx="12" ry="16"/><path class="line" d="M103 100Q125 116 147 100"/></svg></div>
+  <h1 id="title">Hi! Who's there?</h1>
+  <form id="form">
+    <div id="setup" hidden>
+      <p>This makes the first account, which is the admin and keeps everything __NAME__ already remembers. The setup code is in __NAME__'s log on the server:</p>
+      <p><code>docker compose logs bob | grep "setup code"</code></p>
+    </div>
+    <label id="codeRow" hidden>Setup code <input id="code" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+    <label>Name <input id="user" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="32" required></label>
+    <label>Password <input id="password" type="password" autocomplete="current-password" maxlength="200" required></label>
+    <label id="againRow" hidden>Password again <input id="again" type="password" autocomplete="new-password" maxlength="200"></label>
+    <label class="check" id="rememberRow"><input type="checkbox" id="remember" checked> Keep me signed in here</label>
+    <p class="error" id="error" role="alert" hidden></p>
+    <button id="go">Sign in</button>
+  </form>
+</main>
+<script nonce="__NONCE__">
+const $ = id => document.getElementById(id), first = document.body.dataset.mode === "setup";
+if (first) {
+  $("title").textContent = "Let's get you set up";
+  for (const id of ["setup", "codeRow", "againRow"]) $(id).hidden = false;
+  $("rememberRow").hidden = true; $("code").required = $("again").required = true;
+  $("password").autocomplete = "new-password"; $("password").minLength = 10; $("go").textContent = "Make my account";
+}
+$(first ? "code" : "user").focus();
+const complain = text => { $("error").textContent = text; $("error").hidden = !text; };
+$("form").onsubmit = async e => {
+  e.preventDefault(); complain("");
+  if (first && $("password").value !== $("again").value) return complain("Those passwords don't match.");
+  $("go").disabled = true;
+  try {
+    const r = await fetch(first ? "/setup" : "/login", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: $("code").value, name: $("user").value, password: $("password").value, remember: $("remember").checked }) })
+      .catch(() => { throw new Error("Can't reach the server."); });
+    const reply = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(reply.error || "Something went wrong.");
+    location.reload();
+  } catch (err) { complain(err.message); $("go").disabled = false; }
+};
+</script>
+</body>
+</html>

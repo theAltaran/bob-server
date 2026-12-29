@@ -1,9 +1,9 @@
-"""The chat page's web server: standard library only, live updates over Server-Sent Events.
+"""The web server: standard library only, live updates over Server-Sent Events.
 
-Anyone on the home network can use it, by design: there is no login. Other websites can't reach
-it through a visitor's browser, though: POSTs must be JSON (which browsers won't send across
-sites without permission) and requests must be addressed to a local name, an IP address or one of our own domains.
-Don't port-forward it.
+People sign in and get a cookie. Devices send a key ("Authorization: Bearer bob_...") and may only use /api/v1/;
+cookies don't work there, and keys don't work anywhere else. Other websites can't act through a visitor's
+browser: POSTs must be JSON or raw sound (which browsers won't send across sites without permission), and
+requests must be addressed to a local name, an IP address or one of our own domains.
 """
 
 import asyncio
@@ -15,10 +15,11 @@ import logging
 import re
 import secrets
 import struct
-from collections.abc import Awaitable, Callable
+import time
 from html import escape
 from pathlib import Path
 
+from buddy.accounts import KEY_PERMISSIONS, PERMISSIONS, REMEMBER, Refused, Who
 from buddy.ears import MAX_SECONDS, RATE
 
 log = logging.getLogger("buddy.web")
@@ -27,15 +28,21 @@ _PAGE = Path(__file__).with_name("page.html")
 _MAX_BODY = 16 * 1024
 _MAX_SOUND = MAX_SECONDS * RATE * 2
 _MAX_TEXT = 2000
-_MAX_CLIENTS = 24
+_MAX_CLIENTS = 60
+_MAX_CLIENTS_EACH = 16
 _MAX_LISTENERS = 8
-_SCRIPTS = {f"/{name}": Path(__file__).with_name(name) for name in ("mic.js", "show.js")}
+_SCRIPTS = {f"/{name}": Path(__file__).with_name(name) for name in ("mic.js", "show.js", "settings.js")}
+_LOGIN = Path(__file__).with_name("login.html")
+_API = "/api/v1/"
+_PUBLIC = {("GET", "/"), ("POST", "/login"), ("POST", "/setup")}  # everything else needs a cookie or a key
+_FOR_DEVICES = {"msg", "busy", "face", "scene"}  # devices aren't sent the memory, lists or thoughts
 _READ_TIMEOUT = 20.0
 _WRITE_TIMEOUT = 20.0
 _PING_INTERVAL = 15.0
+_ANSWER_TIMEOUT = 240.0
 
-_REASONS = {200: "OK", 400: "Bad Request", 403: "Forbidden", 404: "Not Found", 413: "Content Too Large",
-            415: "Unsupported Media Type", 503: "Service Unavailable"}
+_REASONS = {200: "OK", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found", 409: "Conflict", 413: "Content Too Large",
+            415: "Unsupported Media Type", 429: "Too Many Requests", 503: "Service Unavailable", 504: "Gateway Timeout"}
 
 
 class _HttpError(Exception):
@@ -46,35 +53,40 @@ class _HttpError(Exception):
 
 
 class Web:
-    def __init__(self, *, name: str, snapshot: Callable[[], dict],
-                 on_message: Callable[[str, bool], bool], on_delete: Callable[[str, int], None],
-                 on_voice: Callable[[int, int], Awaitable[tuple[bytes, int] | None]],
-                 on_listen: Callable[[bytes], Awaitable[tuple[str, bool] | None]],
-                 on_wake: Callable[[], "object | None"] = lambda: None, domains: tuple[str, ...] = ()) -> None:
-        self._name = name
-        self._snapshot, self._on_message, self._on_delete = snapshot, on_message, on_delete
-        self._on_voice, self._on_listen, self._on_wake = on_voice, on_listen, on_wake
+    """`hub` is the app: see Hub in app.py."""
+
+    def __init__(self, hub, *, name: str, domains: tuple[str, ...] = ()) -> None:
+        self._hub, self._name = hub, name
         self._listeners = 0
         self._domains = domains  # your own domains, when boB is behind a proxy
-        self._clients: set[asyncio.Queue] = set()
+        self._clients: dict[asyncio.Queue, Who] = {}
 
-    def broadcast(self, event: str, data) -> None:
-        for queue in list(self._clients):
+    def broadcast(self, user: int, event: str, data) -> None:
+        """To every open page and device of one person."""
+        for queue, who in list(self._clients.items()):
+            if who.user != user:
+                continue
             try:
                 queue.put_nowait((event, data))
             except asyncio.QueueFull:
                 # A stalled browser: drop it. EventSource reconnects and gets a full snapshot.
-                self._clients.discard(queue)
+                self._clients.pop(queue, None)
 
     async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
             try:
-                method, path, headers, body = await asyncio.wait_for(self._read(reader), _READ_TIMEOUT)
-                if (method, path) == ("GET", "/wake"):
-                    await self._wake(headers, reader, writer)
+                method, path, headers = await asyncio.wait_for(self._head(reader), _READ_TIMEOUT)
+                if not _is_ours(headers.get("host", ""), self._domains):
+                    raise _HttpError(403, "open this page by its local name or IP address")
+                who = self._who(path, headers)
+                if who is None and (method, path) not in _PUBLIC:
+                    raise _HttpError(401, "bad or missing key" if path.startswith(_API) else "sign in first")
+                if method == "GET" and path in ("/wake", _API + "wake"):
+                    await self._wake(who, headers, reader, writer)
                 else:
-                    await self._route(method, path, headers, body, writer)
-            except _HttpError as exc:
+                    body = await asyncio.wait_for(self._body(reader, path, headers), _READ_TIMEOUT)
+                    await self._route(who, method, path, headers, body, writer)
+            except (_HttpError, Refused) as exc:
                 await self._json(writer, exc.status, {"error": exc.message})
         except (OSError, TimeoutError, asyncio.IncompleteReadError, asyncio.LimitOverrunError):
             pass  # client went away, or never sent a whole request
@@ -83,7 +95,14 @@ class Web:
         finally:
             writer.close()
 
-    async def _read(self, reader):
+    def _who(self, path: str, headers: dict[str, str]) -> Who | None:
+        if path.startswith(_API):
+            kind, _, key = headers.get("authorization", "").partition(" ")
+            return self._hub.accounts.by_key(key.strip()) if kind.lower() == "bearer" else None
+        found = (self._hub.accounts.by_session(token) for _, token in _cookies(headers))
+        return next(filter(None, found), None)
+
+    async def _head(self, reader):
         head = (await reader.readuntil(b"\r\n\r\n")).decode("latin-1")
         request, *lines = head.split("\r\n")
         parts = request.split(" ")
@@ -94,51 +113,116 @@ class Web:
             name, sep, value = line.partition(":")
             if sep:
                 headers[name.strip().lower()] = value.strip()
+        return parts[0], parts[1].split("?", 1)[0], headers
+
+    async def _body(self, reader, path, headers) -> bytes:
         length = headers.get("content-length", "0")
         if not (length.isascii() and length.isdigit()):
             raise _HttpError(400, "bad content length")
-        if int(length) > (_MAX_SOUND if parts[1] == "/listen" else _MAX_BODY):
+        if int(length) > (_MAX_SOUND if path in ("/listen", _API + "listen") else _MAX_BODY):
             raise _HttpError(413, "message too long")
-        body = await reader.readexactly(int(length)) if int(length) else b""
-        return parts[0], parts[1].split("?", 1)[0], headers, body
+        return await reader.readexactly(int(length)) if int(length) else b""
 
-    async def _route(self, method, path, headers, body, writer) -> None:
-        if not _is_ours(headers.get("host", ""), self._domains):
-            raise _HttpError(403, "open this page by its local name or IP address")
+    async def _route(self, who, method, path, headers, body, writer) -> None:
         if (method, path) == ("GET", "/"):
-            return await self._page(writer)
+            return await self._page(who, headers, writer)
+        api = path.startswith(_API)
+        if api:
+            path = "/" + path[len(_API):]
         spoken = re.fullmatch(r"/voice/(\d{1,15})/(\d{1,4})", path, re.ASCII)
         if spoken and method == "GET":
-            got = await self._on_voice(int(spoken[1]), int(spoken[2]))
+            got = await self._hub.speak(who, int(spoken[1]), int(spoken[2]))
             if got is None:
                 raise _HttpError(404, "nothing to say")
             return await self._respond(writer, 200, "audio/wav", got[0], {"X-Parts": str(got[1])})
-        if method == "GET" and path in _SCRIPTS:
-            return await self._respond(writer, 200, "text/javascript", _SCRIPTS[path].read_bytes())
         if (method, path) == ("POST", "/listen"):
             return await self._listen(headers, body, writer)
-        if (method, path) not in {("GET", "/events"), ("POST", "/send"), ("POST", "/delete")}:
+        if (method, path) == ("GET", "/events"):
+            return await self._events(who, writer)
+        if (method, path) == ("POST", "/send"):
+            self._send(who, self._parse(headers, body))
+            return await self._json(writer, 200, {"ok": True})
+        if api:
+            if (method, path) == ("GET", "/me"):
+                return await self._json(writer, 200, {"name": who.name, "device": who.device, "permissions": sorted(who.permissions),
+                                                      **self._hub.abilities()})
+            if (method, path) == ("POST", "/ask"):
+                answer = self._send(who, self._parse(headers, body))
+                try:
+                    async with asyncio.timeout(_ANSWER_TIMEOUT):
+                        return await self._json(writer, 200, await answer)
+                except TimeoutError:
+                    raise _HttpError(504, "that took too long") from None
             raise _HttpError(404, "not found")
-        if path == "/events":
-            return await self._events(writer)
-        data = self._parse(headers, body)
-        if path == "/send":
-            self._send(data)
-        else:
-            self._delete(data)
-        await self._json(writer, 200, {"ok": True})
+        if method == "GET" and path in _SCRIPTS:
+            return await self._respond(writer, 200, "text/javascript", _SCRIPTS[path].read_bytes())
+        if (method, path) == ("GET", "/account"):
+            return await self._json(writer, 200, self._account(who))
+        if method != "POST":
+            raise _HttpError(404, "not found")
+        await self._post(who, path, headers, self._parse(headers, body), writer)
 
-    async def _wake(self, headers, reader, writer) -> None:
+    async def _post(self, who: Who | None, path: str, headers, data: dict, writer) -> None:
+        """What only people, in a browser, can do."""
+        accounts, hub = self._hub.accounts, self._hub
+        address = str((writer.get_extra_info("peername") or ("?",))[0])
+        # Password checks are slow on purpose, so they run beside the event loop.
+        if path == "/setup":
+            token = await asyncio.to_thread(accounts.setup, _text(data, "code"), _text(data, "name"), _text(data, "password"), address)
+            return await self._json(writer, 200, {"ok": True}, _cookie(headers, token, True))
+        if path == "/login":
+            remember = data.get("remember") is True
+            token = await asyncio.to_thread(accounts.sign_in, _text(data, "name"), _text(data, "password"), remember, address)
+            return await self._json(writer, 200, {"ok": True}, _cookie(headers, token, remember))
+        extra, reply = None, {"ok": True}
+        if path == "/delete":
+            self._delete(who, data)
+        elif path == "/logout":
+            if data.get("others") is True:
+                accounts.sign_out_others(who)
+            else:
+                accounts.sign_out(who)
+                extra = _cookie(headers, "", False, gone=True)
+            hub.changed(who.user)
+        elif path == "/account/password":
+            await asyncio.to_thread(accounts.change_password, who, _text(data, "old"), _text(data, "new"), address)
+            hub.changed(who.user)
+        elif path == "/account/keys":
+            reply["key"] = accounts.add_key(who, _text(data, "name"), data.get("permissions", []))
+        elif path == "/account/keys/delete":
+            accounts.delete_key(who, _id(data))
+            hub.changed(who.user)
+        elif path == "/people":
+            await asyncio.to_thread(accounts.add_person, who, _text(data, "name"), _text(data, "password"), data.get("permissions", []))
+        elif path == "/people/change":
+            person = _id(data)
+            await asyncio.to_thread(lambda: accounts.change_person(who, person, permissions=data.get("permissions"),
+                                                                   admin=data.get("admin"), password=data.get("password")))
+            hub.changed(person)
+        elif path == "/people/delete":
+            accounts.delete_person(who, _id(data))
+            hub.forget(_id(data))
+        else:
+            raise _HttpError(404, "not found")
+        await self._json(writer, 200, reply, extra)
+
+    def _account(self, who: Who) -> dict:
+        accounts = self._hub.accounts
+        return {"id": who.user, "name": who.name, "admin": who.admin, "permissions": sorted(who.permissions), "all": PERMISSIONS,
+                "deviceAll": {k: v for k, v in KEY_PERMISSIONS.items() if who.can(k)}, "keys": accounts.keys(who),
+                "people": accounts.people() if who.admin else None}
+
+    async def _wake(self, who, headers, reader, writer) -> None:
         """A WebSocket: microphone sound comes in, "hey" and "stop" go out."""
         host = headers.get("host", "")
-        if not _is_ours(host, self._domains) or headers.get("origin", "").partition("://")[2] != host:
+        if not who.device and headers.get("origin", "").partition("://")[2] != host:
             raise _HttpError(403, "not from this page")  # browsers let any website open a WebSocket, so check
         key = headers.get("sec-websocket-key", "")
         if headers.get("upgrade", "").lower() != "websocket" or not key:
             raise _HttpError(400, "WebSocket only")
         if self._listeners >= _MAX_LISTENERS:
             raise _HttpError(503, "too many microphones")
-        listener = self._on_wake()
+        listener = self._hub.wake.listener() if self._hub.wake else None
         if listener is None:
             raise _HttpError(404, "the wake word is switched off")
         self._listeners += 1
@@ -146,7 +230,12 @@ class Web:
             accept = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
             await self._write(writer, ("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
                                        f"Sec-WebSocket-Accept: {accept}\r\n\r\n").encode())
+            checked = time.monotonic()
             while True:
+                if time.monotonic() - checked > _PING_INTERVAL:
+                    checked = time.monotonic()
+                    if self._hub.accounts.fresh(who) is None:
+                        return await self._write(writer, b"\x88\x00")
                 async with asyncio.timeout(30):  # an open microphone never goes quiet this long
                     kind, data = await _frame(reader)
                 if kind == 8:
@@ -166,7 +255,7 @@ class Web:
             raise _HttpError(415, "sound samples only")
         if not body or len(body) % 2:
             raise _HttpError(400, "bad recording")
-        heard = await self._on_listen(body)
+        heard = await self._hub.listen(body)
         if heard is None:
             raise _HttpError(404, "listening is switched off")
         await self._json(writer, 200, {"text": heard[0][:_MAX_TEXT], "unsure": not heard[1]})
@@ -183,38 +272,46 @@ class Web:
             raise _HttpError(400, "bad JSON")
         return data
 
-    def _send(self, data) -> None:
+    def _send(self, who, data) -> asyncio.Future:
+        """Pass a message on. The result is the answer, once there is one."""
         text = data.get("text")
         if not isinstance(text, str) or not text.strip():
             raise _HttpError(400, "empty message")
         if len(text) > _MAX_TEXT:
             raise _HttpError(413, "message too long")
-        if not self._on_message(text.strip(), data.get("unsure") is True):
+        answer = self._hub.receive(who, text.strip(), data.get("unsure") is True)
+        if answer is None:
             raise _HttpError(503, "Slow down a little, I'm still thinking.")
+        return answer
 
-    def _delete(self, data) -> None:
+    def _delete(self, who, data) -> None:
         table, row_id = data.get("table"), data.get("id")
         if table not in ("facts", "reminders", "items") or type(row_id) is not int:
             raise _HttpError(400, "nothing to delete")
-        self._on_delete(table, row_id)
+        self._hub.buddy(who.user).delete(table, row_id)
 
-    async def _events(self, writer) -> None:
-        if len(self._clients) >= _MAX_CLIENTS:
+    async def _events(self, who, writer) -> None:
+        if len(self._clients) >= _MAX_CLIENTS or sum(w.user == who.user for w in self._clients.values()) >= _MAX_CLIENTS_EACH:
             raise _HttpError(503, "too many open pages")
         queue: asyncio.Queue = asyncio.Queue(maxsize=100)
-        self._clients.add(queue)
+        self._clients[queue] = who
         try:
             await self._write(writer, b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
                                       b"Cache-Control: no-store\r\nX-Accel-Buffering: no\r\nConnection: close\r\n\r\nretry: 2000\n\n")
-            await self._write(writer, self._sse("hello", self._snapshot()))
+            await self._write(writer, self._sse("hello", self._hub.snapshot(who)))
             while queue in self._clients:
                 try:
                     event, data = await asyncio.wait_for(queue.get(), _PING_INTERVAL)
-                    await self._write(writer, self._sse(event, data))
                 except TimeoutError:
+                    event = data = None
+                if self._hub.accounts.fresh(who) is None:
+                    return  # signed out, or the key was removed
+                if event is None:
                     await self._write(writer, b": ping\n\n")
+                elif not who.device or event in _FOR_DEVICES:
+                    await self._write(writer, self._sse(event, data))
         finally:
-            self._clients.discard(queue)
+            self._clients.pop(queue, None)
 
     @staticmethod
     def _sse(event: str, data) -> bytes:
@@ -226,13 +323,18 @@ class Web:
         async with asyncio.timeout(_WRITE_TIMEOUT):
             await writer.drain()
 
-    async def _page(self, writer) -> None:
+    async def _page(self, who, headers, writer) -> None:
         nonce = secrets.token_urlsafe(16)
-        html = _PAGE.read_text(encoding="utf-8").replace("__NONCE__", nonce).replace("__NAME__", escape(self._name))
+        html = (_LOGIN if who is None else _PAGE).read_text(encoding="utf-8")
+        html = html.replace("__MODE__", "setup" if who is None and self._hub.accounts.empty() else "login")
+        html = html.replace("__NONCE__", nonce).replace("__NAME__", escape(self._name))
         csp = (f"default-src 'none'; script-src 'nonce-{nonce}' 'self'; style-src 'nonce-{nonce}'; img-src data:; "
                "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
-        await self._respond(writer, 200, "text/html; charset=utf-8", html.encode(),
-                            {"Content-Security-Policy": csp})
+        extra = {"Content-Security-Policy": csp}
+        if who and self._hub.accounts.remembered(who):  # start the 90 days again
+            name, token = next(c for c in _cookies(headers) if self._hub.accounts.by_session(c[1]))
+            extra["Set-Cookie"] = _set_cookie(name, token, REMEMBER)
+        await self._respond(writer, 200, "text/html; charset=utf-8", html.encode(), extra)
 
     async def _json(self, writer, status: int, data, extra=None) -> None:
         await self._respond(writer, status, "application/json", json.dumps(data).encode(), extra)
@@ -243,6 +345,37 @@ class Web:
                    "Connection": "close", **(extra or {})}
         head = f"HTTP/1.1 {status} {_REASONS[status]}\r\n" + "".join(f"{k}: {v}\r\n" for k, v in headers.items())
         await self._write(writer, head.encode("latin-1") + b"\r\n" + body)
+
+
+#: The first is for https. Browsers never send it over plain http, nor let another subdomain set it.
+_COOKIES = ("__Host-bob", "bob_session")
+
+
+def _cookies(headers: dict[str, str]) -> list[tuple[str, str]]:
+    pairs = [part.strip().partition("=") for part in headers.get("cookie", "").split(";")]
+    return [(name, value) for wanted in _COOKIES for name, _, value in pairs if name == wanted and value]
+
+
+def _set_cookie(name: str, token: str, age: int | None) -> str:
+    return (f"{name}={token}; Path=/; HttpOnly; SameSite=Lax" + ("; Secure" if name.startswith("__Host-") else "")
+            + ("" if age is None else f"; Max-Age={age}"))
+
+
+def _cookie(headers: dict[str, str], token: str, remember: bool, gone: bool = False) -> dict[str, str]:
+    name = _COOKIES[0 if headers.get("origin", "").startswith("https://") else 1]
+    return {"Set-Cookie": _set_cookie(name, token, 0 if gone else REMEMBER if remember else None)}
+
+
+def _text(data: dict, key: str) -> str:
+    if not isinstance(data.get(key), str):
+        raise _HttpError(400, f"{key} is missing")
+    return data[key]
+
+
+def _id(data: dict) -> int:
+    if type(data.get("id")) is not int:
+        raise _HttpError(400, "id is missing")
+    return data["id"]
 
 
 async def _frame(reader) -> tuple[int, bytes]:

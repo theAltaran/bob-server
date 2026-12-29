@@ -1,5 +1,6 @@
-"""Everything the buddy remembers, in one SQLite file."""
+"""Everything the buddy remembers, in one SQLite file. Each person has their own: `view` gives a store that only sees theirs."""
 
+import copy
 import re
 import sqlite3
 import threading
@@ -13,6 +14,7 @@ CREATE TABLE IF NOT EXISTS facts (id INTEGER PRIMARY KEY, text TEXT NOT NULL, at
 CREATE TABLE IF NOT EXISTS reminders (id INTEGER PRIMARY KEY, text TEXT NOT NULL, due INTEGER NOT NULL, repeat TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS items (id INTEGER PRIMARY KEY, list TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL);
 """
+_TABLES = ("messages", "thoughts", "facts", "reminders", "items")
 #: Facts where a new value replaces the old one instead of sitting beside it.
 _SINGLE = [re.compile(p, re.I) for p in (r"\bname is\b", r"\bbirthday is\b", r"\blives in\b", r"\bworks (as|at|for)\b",
                                          r"\bfavou?rite (\w+) is\b")]
@@ -29,12 +31,41 @@ def words(text: str) -> set[str]:
 
 
 class Store:
-    def __init__(self, path: "str | Path") -> None:
+    def __init__(self, path: "str | Path", user: int = 1) -> None:
+        self.user = user
         # The brain runs in a worker thread while the web page reads and deletes: one lock for all.
         self._lock = threading.RLock()
         self._db = sqlite3.connect(path, check_same_thread=False)
         self._db.row_factory = sqlite3.Row
         self._db.executescript("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;" + _SCHEMA)
+        self._add_users(Path(path))
+
+    def _add_users(self, path: Path) -> None:
+        """Memory from before there were accounts goes to the first one, id 1. Keeps a copy of the old file."""
+        old = [t for t in _TABLES if not any(c["name"] == "user" for c in self._all(f"PRAGMA table_info({t})"))]
+        if any(self._all(f"SELECT 1 FROM {t} LIMIT 1") for t in old):
+            backup = path.with_name(path.stem + "-before-accounts.db")
+            if not backup.exists():
+                backup.touch(mode=0o600)
+                to = sqlite3.connect(backup)
+                self._db.backup(to)
+                to.close()
+        for t in old:
+            self._write(f"ALTER TABLE {t} ADD COLUMN user INTEGER NOT NULL DEFAULT 1")
+        for t in _TABLES:
+            self._write(f"CREATE INDEX IF NOT EXISTS {t}_user ON {t} (user)")
+
+    def view(self, user: int) -> "Store":
+        """The same file, as `user` sees it."""
+        other = copy.copy(self)
+        other.user = user
+        return other
+
+    def forget_user(self, user: int) -> None:
+        with self._lock, self._db:
+            for t in (*_TABLES, "sessions", "keys"):
+                self._db.execute(f"DELETE FROM {t} WHERE user = ?", (user,))
+            self._db.execute("DELETE FROM users WHERE id = ?", (user,))
 
     def _all(self, sql: str, *args) -> list[dict]:
         with self._lock:
@@ -47,26 +78,26 @@ class Store:
     # conversation
     def add_message(self, who: str, text: str) -> dict:
         at = int(time.time())
-        return {"id": self._write("INSERT INTO messages (who, text, at) VALUES (?, ?, ?)", who, text, at).lastrowid,
+        return {"id": self._write("INSERT INTO messages (who, text, at, user) VALUES (?, ?, ?, ?)", who, text, at, self.user).lastrowid,
                 "who": who, "text": text, "at": at}
 
     def messages(self, limit: int) -> list[dict]:
-        return self._all("SELECT * FROM messages ORDER BY id DESC LIMIT ?", limit)[::-1]
+        return self._all("SELECT id, who, text, at FROM messages WHERE user = ? ORDER BY id DESC LIMIT ?", self.user, limit)[::-1]
 
     def message(self, message_id: int) -> dict | None:
-        return next(iter(self._all("SELECT * FROM messages WHERE id = ?", message_id)), None)
+        return next(iter(self._all("SELECT id, who, text, at FROM messages WHERE id = ? AND user = ?", message_id, self.user)), None)
 
     def add_thought(self, text: str) -> dict:
         at = int(time.time())
-        self._write("INSERT INTO thoughts (text, at) VALUES (?, ?)", text, at)
+        self._write("INSERT INTO thoughts (text, at, user) VALUES (?, ?, ?)", text, at, self.user)
         return {"text": text, "at": at}
 
     def thoughts(self, limit: int) -> list[dict]:
-        return self._all("SELECT text, at FROM thoughts ORDER BY id DESC LIMIT ?", limit)[::-1]
+        return self._all("SELECT text, at FROM thoughts WHERE user = ? ORDER BY id DESC LIMIT ?", self.user, limit)[::-1]
 
     # facts
     def facts(self) -> list[dict]:
-        return self._all("SELECT id, text, at FROM facts ORDER BY id")
+        return self._all("SELECT id, text, at FROM facts WHERE user = ? ORDER BY id", self.user)
 
     def add_fact(self, text: str) -> bool:
         """Save a fact. Returns False if it was already known; a changed name etc. is replaced."""
@@ -81,33 +112,33 @@ class Store:
                 a, b = pattern.search(text), pattern.search(old["text"])
                 if a and b and words(text[: a.end()]) == words(old["text"][: b.end()]):
                     self.delete("facts", old["id"])
-        self._write("INSERT INTO facts (text, at) VALUES (?, ?)", text, int(time.time()))
+        self._write("INSERT INTO facts (text, at, user) VALUES (?, ?, ?)", text, int(time.time()), self.user)
         return True
 
     # reminders
     def reminders(self) -> list[dict]:
-        return self._all("SELECT * FROM reminders ORDER BY due")
+        return self._all("SELECT id, text, due, repeat FROM reminders WHERE user = ? ORDER BY due", self.user)
 
     def add_reminder(self, text: str, due: int, repeat: str = "") -> int:
-        return self._write("INSERT INTO reminders (text, due, repeat) VALUES (?, ?, ?)", text, due, repeat).lastrowid
+        return self._write("INSERT INTO reminders (text, due, repeat, user) VALUES (?, ?, ?, ?)", text, due, repeat, self.user).lastrowid
 
     def move_reminder(self, rid: int, due: int) -> None:
-        self._write("UPDATE reminders SET due = ? WHERE id = ?", due, rid)
+        self._write("UPDATE reminders SET due = ? WHERE id = ? AND user = ?", due, rid, self.user)
 
     # lists
     def items(self) -> list[dict]:
-        return self._all("SELECT id, list, text FROM items ORDER BY list, id")
+        return self._all("SELECT id, list, text FROM items WHERE user = ? ORDER BY list, id", self.user)
 
     def add_item(self, list_name: str, text: str) -> bool:
         if any(i["list"] == list_name and i["text"].lower() == text.lower() for i in self.items()):
             return False
-        self._write("INSERT INTO items (list, text, at) VALUES (?, ?, ?)", list_name, text, int(time.time()))
+        self._write("INSERT INTO items (list, text, at, user) VALUES (?, ?, ?, ?)", list_name, text, int(time.time()), self.user)
         return True
 
     def delete(self, table: str, row_id: int) -> bool:
         if table not in ("facts", "reminders", "items"):
             raise ValueError(table)
-        return self._write(f"DELETE FROM {table} WHERE id = ?", row_id).rowcount > 0
+        return self._write(f"DELETE FROM {table} WHERE id = ? AND user = ?", row_id, self.user).rowcount > 0
 
 
 def best_match(rows: list[dict], query: str) -> dict | None:

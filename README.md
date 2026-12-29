@@ -20,7 +20,29 @@ Settings > Voice assistants > Expose.
 
 Behind a reverse proxy, list your domains in `BUDDY_DOMAINS` in `.env`.
 
-There is no login, so keep it on the home network: don't port-forward it.
+**Accounts.** The first time, open the page and enter the setup code from boB's log to make the admin account
+(`docker compose logs bob | grep "setup code"`). It keeps everything boB remembered before there were accounts; a copy of the
+old memory is saved beside it as `buddy-before-accounts.db`. Add people under Settings > People and tick what each may use.
+Everyone has their own chat, memory, reminders and lists. New kinds of permission go in `PERMISSIONS` in `buddy/accounts.py`.
+
+Forgot a password: `docker compose exec bob python -m buddy reset-password NAME`.
+
+Sign in over https:// where you can. Over plain http:// the password crosses your network unencrypted.
+
+**Devices.** Settings > Your devices makes a key for one device. It's shown once; only a hash of it is stored. A device acts as
+you in chat, but can't open settings, and can't use Home Assistant unless you tick it. Send the key with every request:
+
+    curl -H "Authorization: Bearer $BOB_KEY" -H "Content-Type: application/json" -d '{"text":"hello"}' http://SERVER:8090/api/v1/ask
+
+| Under `/api/v1/` | |
+|---|---|
+| `GET me` | whose key this is, what it may do, and whether voice, ears and wake word are on |
+| `POST ask` `{"text", "unsure"}` | waits for the answer: `{"id", "ok", "reply", "face", "thought", "scene"}` |
+| `POST send` `{"text", "unsure"}` | the same without waiting; the answer arrives in `events` |
+| `GET events` | live updates (Server-Sent Events): `hello`, `msg`, `busy`, `face`, `scene` |
+| `POST listen` | 16 kHz 16-bit mono samples, as `application/octet-stream`; returns `{"text", "unsure"}` |
+| `GET voice/ID/N` | sentence N (from 0) of message ID as a WAV; the `X-Parts` header says how many there are |
+| `GET wake` | WebSocket: send samples as binary, get `hey` and `stop` |
 
 **Tests:**
 
