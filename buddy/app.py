@@ -7,15 +7,18 @@ import json
 import logging
 import os
 import re
+import statistics
 import sys
 import threading
 import time
 import wave
 import zoneinfo
+from collections import deque
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
+from buddy import battery
 from buddy import ears as hearing
 from buddy import personality
 from buddy import voice as voices
@@ -68,12 +71,12 @@ class Buddy:
                 "busy": self._busy, "face": self.face, "ringing": self.ringing,
                 "timezone": self.store.setting("timezone")}
 
-    def receive(self, text: str, unsure: bool, may_use_home: Callable[[], bool]) -> asyncio.Future | None:
-        """Queue a message. The result is the answer; None means the queue is full."""
+    def receive(self, text: str, unsure: bool, may_use_home: Callable[[], bool], boxes: list[dict] = ()) -> asyncio.Future | None:
+        """Queue a message. `boxes`: see battery.py. The result is the answer; None means the queue is full."""
         if self._inbox.full():
             return None
         answer = asyncio.get_running_loop().create_future()
-        self._inbox.put_nowait(({**self.say("me", text), "unsure": unsure}, may_use_home, answer))
+        self._inbox.put_nowait(({**self.say("me", text), "unsure": unsure, "boxes": list(boxes)}, may_use_home, answer))
         self._set_busy(True)
         return answer
 
@@ -201,6 +204,7 @@ class Hub:
         self.accounts = Accounts(store)
         self.floor = Floor()
         self.boxes: set = set()  # the desk boxes connected now
+        self._batteries: dict[int, tuple[deque[int], int]] = {}  # by key: the last few millivolts, and when
         self.voice, self.ears, self.wake = voice, ears, wake
         self.web = Web(self, name=name, domains=domains)
         self._store, self._make_brain = store, make_brain
@@ -311,7 +315,31 @@ class Hub:
         def may_use_home() -> bool:  # asked when boB gets to the message, not when it was sent
             now = self.accounts.fresh(who)
             return now is not None and now.can("home")
-        return self.buddy(who.user).receive(text, unsure, may_use_home)
+        return self.buddy(who.user).receive(text, unsure, may_use_home, self._levels(who))
+
+    # --- the desk boxes' batteries ---
+
+    def measured(self, who: Who, millivolts: int) -> None:
+        readings, _ = self._batteries.get(who.key, (deque(maxlen=5), 0))
+        readings.append(millivolts)
+        self._batteries[who.key] = readings, int(time.time())
+        self.tell_battery(who)
+
+    def battery(self, key: int) -> dict | None:
+        """What a box last said, or None if it never did."""
+        if key not in self._batteries:
+            return None
+        readings, at = self._batteries[key]
+        middle = statistics.median(readings)  # talking makes the voltage dip for a moment
+        return {"percent": battery.percent(middle), "volts": round(middle / 1000, 2), "at": at, "on": any(b.key == key for b in self.boxes)}
+
+    def tell_battery(self, who: Who) -> None:
+        got = self.battery(who.key)
+        if got:
+            self.web.broadcast(who.user, "battery", {"id": who.key, **got})
+
+    def _levels(self, who: Who) -> list[dict]:
+        return [{"name": k["name"], "here": k["id"] == who.key, **got} for k in self.accounts.keys(who) if (got := self.battery(k["id"]))]
 
     async def speak(self, who: Who, message_id: int, part: int) -> tuple[bytes, int] | None:
         """One sentence of a message as a WAV, and how many sentences there are."""

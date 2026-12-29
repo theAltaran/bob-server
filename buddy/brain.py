@@ -12,7 +12,7 @@ import re
 import urllib.request
 from datetime import datetime
 
-from buddy import personality
+from buddy import battery, personality
 from buddy.home import Home, is_order, is_rule, needs_asking, request_in, scene_for, seen, worth_rephrasing
 from buddy.store import Store, best_match, words
 from buddy.when import parse_repeat, parse_when, say_when
@@ -240,6 +240,10 @@ class Brain:
             return {"reply": "Okay, never mind.", "thought": "Forgotten already.", "face": "content"}
         if waiting and len(text.split()) <= 8 and parse_when(_as_time(text), now):
             reply, thought, face = self._save_reminder(waiting, _as_time(text), now)
+            return {"reply": reply, "thought": thought, "face": face, "done": True}
+        boxes = message.get("boxes", [])
+        if battery.asked(text, [b["name"] for b in boxes]):
+            reply, thought, face = battery.answer(text, boxes)
             return {"reply": reply, "thought": thought, "face": face, "done": True}
         done = self._incomplete(text, now) or (asked and self._completed(asked, text, now))
         if done:

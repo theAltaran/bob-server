@@ -529,6 +529,7 @@ function connect() {
   on("ringing", setRinging);
   on("thought", t => addThought(t, true));
   on("state", setState);
+  on("battery", b => Settings.battery(b));
   events.onerror = () => {
     online = false; status();
     if (events.readyState !== EventSource.CLOSED) return;

@@ -115,6 +115,11 @@ const Settings = (() => {
     }
     $("setHome").replaceChildren(...list);
   }
+  const level = b => !b ? "" : b.percent === null ? "No battery" : b.on ? `Battery about ${b.percent}% (${b.volts.toFixed(2)} V)` : `Off or out of reach. Battery was about ${b.percent}% on ${when(b.at)}`;
+  function battery(b) {  // a box just measured it, or went away
+    const line = $("battery" + b.id);
+    if (line) line.textContent = level(b);
+  }
   function devices() {
     const may = me.permissions.includes("devices");
     show("s-devices", may || me.keys.length);
@@ -122,9 +127,11 @@ const Settings = (() => {
       const item = el("div", "item"), head = el("div", "row"), can = k.permissions.map(p => me.all[p]).join(", ");
       head.append(el("strong", "", k.name), button("Remove", () => confirm(`Remove ${k.name}? Its key stops working right away.`) && act("/account/keys/delete", { id: k.id }, "Removed.")));
       item.append(head, el("small", "", `${can || "Chat only"} · last used ${when(k.seen)}`));
+      const charge = el("small", "", level(k.battery)); charge.id = "battery" + k.id; item.append(charge);
       return item;
     });
     if (!list.length) list.push(el("p", "status", "No devices yet."));
+    if (me.keys.some(k => k.battery)) list.push(el("p", "status", "Battery levels are a rough guide. A box can't tell when it's plugged in, and reads high while it is, even with no battery."));
     if (may) {
       const name = input("Device name", "text", "off"), can = checks(me.deviceAll);
       list.push(more("Add a device", form([name, ...Object.values(can)], "Make a key", async () => {
@@ -176,5 +183,5 @@ const Settings = (() => {
   $("openSettings").onclick = () => { say(""); open($("s-main")); box.showModal(); load().catch(err => say(err.message, true)); };
   $("closeSettings").onclick = () => box.close();
   box.onclose = () => { $("setDevices").replaceChildren(); $("setHome").replaceChildren(); };  // don't leave a new key or a typed token on the page
-  return { load };
+  return { load, battery };
 })();

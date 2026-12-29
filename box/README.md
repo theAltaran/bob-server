@@ -12,6 +12,9 @@ there's no connection). If nobody uses the setup page for three minutes, the box
 While the microphone is on, its sound goes to your boB server all the time, which listens for "Hey Bob". Nothing is recorded.
 The Wi-Fi password and device key are stored unencrypted on the box: if you lose it, remove its key in boB's settings.
 
+**Battery:** ask "how's your battery?", or look in boB's settings under Devices. The level is worked out from the voltage, so it's rough.
+The board can't tell when it's plugged in: the level reads high while it is, even with no battery.
+
 **More than one box:** give each its own key in boB's settings. When several hear the same "Hey Bob", the one that hears you loudest
 answers and the others stay quiet. Alarms ring on all of them, and stopping one stops them all.
 
@@ -39,6 +42,7 @@ Loading the complete file erases the box's settings; loading only `firmware.bin`
 | binary | 80 ms of microphone sound: 16 kHz, 16-bit, mono |
 | `{"t":"tap"}`, `{"t":"muted"}` | touched; microphone switched off |
 | `{"t":"hello"}` `model` `version` `why` | just connected; which kind of box, and why it last started |
+| `{"t":"battery"}` `mv` | battery voltage in millivolts, on connecting and every 30 seconds |
 
 | To the box | |
 |---|---|
@@ -47,6 +51,7 @@ Loading the complete file erases the box's settings; loading only `firmware.bin`
 | `hello` `gain` | connected; microphone gain, 0 to 7 |
 | `face` `face` `caption` | how boB looks |
 | `state` `state` `note` | `idle`, `listening`, `working` or `talking`; something to show for a moment |
+| `battery` `percent` | show the battery gauge for a moment |
 | `scene` `scene` `size`, `end` | a stick figure scene is coming; stop it |
 | `hush` | throw away waiting sound |
 

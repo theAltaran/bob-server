@@ -16,6 +16,7 @@ from collections import deque
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
+from buddy import battery
 from buddy.ears import RATE
 
 log = logging.getLogger("buddy.box")
@@ -37,6 +38,7 @@ _NOTHING = re.compile(r"^\W*(stop|cancel|never ?mind|forget it|nothing)\W*$", re
 class Box:
     def __init__(self, hub, who, send: Callable[[int, bytes], Awaitable[None]]) -> None:
         self._hub, self._who, self._send = hub, who, send
+        self.key = who.key
         self._listener = hub.wake.listener() if hub.wake and hub.ears else None
         self._before: deque[bytes] = deque(maxlen=_BEFORE)
         self._take: dict | None = None  # what is being said to boB right now
@@ -69,6 +71,7 @@ class Box:
                 job.result()
         finally:
             self._hub.boxes.discard(self)
+            self._hub.tell_battery(self._who)  # it's off now
             self._hub.floor.microphones -= self._listener is not None
             for job in (*jobs, *filter(None, (self._job, self._claiming))):
                 job.cancel()
@@ -105,6 +108,8 @@ class Box:
             return
         if what == "hello":
             log.info("%s is a %s, revision %s, last started because: %s", self._who.device, str(told.get("model") or "box")[:40], str(told.get("version"))[:20], str(told.get("why"))[:60])
+        if what == "battery" and type(told.get("mv")) is int and 0 <= told["mv"] <= 6000:
+            self._hub.measured(self._who, told["mv"])
         if what == "tap":
             if self._state == "talking" and self._alarm:
                 self._hub.buddy(self._who.user).quiet()
@@ -201,6 +206,9 @@ class Box:
             elif _NOTHING.match(text):
                 self._hub.buddy(self._who.user).brain.drop()
             else:
+                level = battery.asked(text, [self._who.device]) and self._hub.battery(self.key)
+                if level and level["percent"] is not None:
+                    await self._tell("battery", percent=level["percent"])
                 answer = self._hub.receive(self._who, text[0].upper() + text[1:2000], not clear)
                 if answer is None:
                     note = "Slow down a little!"

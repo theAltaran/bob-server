@@ -1,6 +1,7 @@
 #include "picture.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 
 static const uint32_t DARK = 0x0a110e, INK = 0xe9f2ed, DIM = 0x93a89f, TOY = 0xf2c572, RED = 0xd8483b;
@@ -257,5 +258,13 @@ void Picture::draw(Canvas& c, const uint8_t* rings) const {
   if (now_ < volume_until_) {
     c.round(90, 18, 300, 14, 7, 0x2a3a34);
     if (volume_ > 0) c.round(90, 18, fmaxf(14, 300 * volume_ / 100.f), 14, 7, mood_);
+  } else if (now_ < battery_until_) {
+    char number[8];
+    snprintf(number, sizeof number, "%d%%", battery_);
+    c.round(172, 12, 64, 30, 7, DIM);
+    c.round(234, 21, 8, 12, 3, DIM);
+    c.round(175, 15, 58, 24, 5, DARK);
+    if (battery_ > 0) c.round(178, 18, fmaxf(6, 52 * battery_ / 100.f), 18, 3, battery_ <= 20 ? RED : 0x58c98b);
+    c.text(number, strlen(number), { 278, 34 }, 21, INK);
   }
 }

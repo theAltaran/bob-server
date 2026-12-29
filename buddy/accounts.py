@@ -58,6 +58,7 @@ class Who:
     permissions: frozenset[str]
     hash: str  # of the cookie or key they came with
     device: str = ""  # the key's name, if it's a device
+    key: int = 0  # and its number
 
     def can(self, permission: str) -> bool:
         return permission in self.permissions
@@ -204,13 +205,13 @@ class Accounts:
 
     def _key(self, hashed: str) -> Who | None:
         now = int(time.time())
-        row = next(iter(self._all("SELECT k.name AS device, k.permissions AS wanted, k.seen, u.* FROM keys k JOIN users u ON u.id = k.user WHERE k.hash = ?", hashed)), None)
+        row = next(iter(self._all("SELECT k.id AS key, k.name AS device, k.permissions AS wanted, k.seen, u.* FROM keys k JOIN users u ON u.id = k.user WHERE k.hash = ?", hashed)), None)
         if row is None or "devices" not in _allowed(row):
             return None
         if now - row["seen"] > 60:
             self._write("UPDATE keys SET seen = ? WHERE hash = ?", now, hashed)
         # Never more than its owner can do, and never an admin.
-        return Who(row["id"], row["name"], False, _allowed(row) & _split(row["wanted"]) & frozenset(KEY_PERMISSIONS), hashed, row["device"])
+        return Who(row["id"], row["name"], False, _allowed(row) & _split(row["wanted"]) & frozenset(KEY_PERMISSIONS), hashed, row["device"], row["key"])
 
     # --- your own account ---
 

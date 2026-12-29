@@ -21,6 +21,7 @@ int main(int argc, char** argv) {
   p.state(state == "listening" ? LISTENING : state == "talking" ? TALKING : IDLE);
   if (state == "setup") p.message("Let's get connected", argv[4]);
   if (state == "muted") { p.muted(true); }
+  if (state == "battery") p.battery(atoi(argv[4]));
   if (argc > 6) {
     std::ifstream f(argv[5], std::ios::binary);
     scene.assign(std::istreambuf_iterator<char>(f), {});

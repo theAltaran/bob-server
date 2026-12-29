@@ -16,6 +16,8 @@ bool turned();
 
 bool touch(int& x, int& y);
 
+int battery();  // millivolts. About 4200 on USB power without a battery
+
 // Sound: 16 kHz, 16-bit, one channel, both directions at once.
 size_t hear(uint8_t* data, size_t size);  // waits for it
 void say(const uint8_t* data, size_t size);  // waits for room

@@ -31,7 +31,7 @@ static bool sound = false, talking = false;
 static String why;  // the reason for the last start, for the server's log
 
 // From the network to the screen, and taps the other way.
-enum What { ONLINE, FACE, STATE, SCENE, END, NOTE };
+enum What { ONLINE, FACE, STATE, SCENE, END, NOTE, BATTERY };
 struct News { What what; int n; uint8_t* data; char text[160]; };
 static QueueHandle_t news, taps;
 
@@ -115,6 +115,7 @@ static void received(Client& c, uint8_t kind, uint8_t* data, size_t size) {
     String s = d["state"] | "idle";
     tell(STATE, s == "listening" ? LISTENING : s == "working" ? WORKING : s == "talking" ? TALKING : IDLE, d["note"] | "");
   }
+  else if (t == "battery") tell(BATTERY, constrain(d["percent"] | 0, 0, 100));
   else if (t == "end") tell(END, strcmp(d["scene"] | "", "wheel") == 0);
   else if (t == "hush") { hush = sound; while (hush) delay(2); }
   else if (t == "scene") {
@@ -193,7 +194,7 @@ static void network_task(void*) {
     connected = true;
     tell(ONLINE, 1);
     send(*client, 1, snprintf((char*)outgoing + 8, 250, "{\"t\":\"hello\",\"model\":\"" MODEL "\",\"version\":\"%s\",\"why\":\"%s\"}", REVISION, why.c_str()));
-    uint32_t last_in = millis(), last_ping = millis();
+    uint32_t last_in = millis(), last_ping = millis(), measured = 0;
     bool ok = true;
     while (ok && client->connected()) {
       int tap;
@@ -211,6 +212,10 @@ static void network_task(void*) {
         last_in = millis();
         ok = reader.feed(incoming, n, [&](uint8_t kind, uint8_t* data, size_t size) { received(*client, kind, data, size); });
         if (xStreamBufferBytesAvailable(heard) >= PIECE) break;  // don't let the microphone wait on a long scene
+      }
+      if (ok && (!measured || millis() - measured > 30000)) {
+        measured = millis();
+        ok = send(*client, 1, sprintf((char*)outgoing + 8, "{\"t\":\"battery\",\"mv\":%d}", board::battery()));
       }
       if (ok && millis() - last_ping > 8000) { last_ping = millis(); ok = send(*client, 9, 0); }
       if (millis() - last_in > 25000) ok = false;
@@ -253,6 +258,7 @@ static void hear_news() {
     case FACE: picture.caption(e.text); picture.face((Face)e.n); break;
     case STATE: talking = e.n == TALKING; picture.state((State)e.n); if (e.text[0]) picture.note(e.text); break;
     case NOTE: coming_wheel = !strcmp(e.text, "wheel"); break;
+    case BATTERY: picture.battery(e.n); break;
     case END: if (!e.n || wheel) picture.end_scene(); break;
     case SCENE:
       picture.end_scene();

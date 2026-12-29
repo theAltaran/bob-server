@@ -15,6 +15,7 @@ namespace board {
 static const int CS = 10, SCLK = 12, D0 = 11, D1 = 13, D2 = 14, D3 = 9, LIGHT = 41;
 static const int TOUCH = 0x55, TOUCH_RESET = 48, TOUCH_INT = 47, SDA_PIN = 38, SCL_PIN = 39;
 static const int MCLK = 17, BCLK = 18, WS = 21, DOUT = 15, DIN = 16, AMP = 1, CODEC = 0x18;
+static const int BATTERY = 8;  // through two equal resistors, so it reads half. Freenove's other boards use 9
 
 static spi_device_handle_t spi;
 static uint16_t* strips[2];
@@ -153,6 +154,13 @@ bool touch(int& x, int& y) {
   } else down = false;
   x = lx; y = ly;
   return down;
+}
+
+int battery() {
+  int sum = 0;
+  analogReadMilliVolts(BATTERY);  // the first one can be off
+  for (int i = 0; i < 32; i++) sum += analogReadMilliVolts(BATTERY);
+  return sum * 2 / 32;
 }
 
 // --- sound: an ES8311 ---
