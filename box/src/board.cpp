@@ -7,6 +7,7 @@
 #include <esp_heap_caps.h>
 
 #include "draw.h"
+#include "touch.h"
 
 namespace board {
 
@@ -139,19 +140,17 @@ static bool read_touch(uint16_t at, uint8_t* to, int size) {
   return true;
 }
 
+static Touch chip;
+int touch_points() { return chip.points; }
+
 bool touch(int& x, int& y) {
-  static bool down = false;
   static int lx, ly;
-  uint8_t news = 0, p[7];
-  if (!read_touch(0x0010, &news, 1)) return down = false;
-  if (news & 8) {
-    down = read_touch(0x0014, p, 7) && p[0] & 0x80;
-    if (down) {
-      int across = (p[0] & 0x3F) << 8 | p[1], along = (p[2] & 0x3F) << 8 | p[3];
-      lx = along; ly = HEIGHT - 1 - across;
-      if (flipped) { lx = WIDTH - 1 - lx; ly = HEIGHT - 1 - ly; }
-    }
-  } else down = false;
+  int across, along;
+  bool down = chip.poll(read_touch, across, along);
+  if (down) {
+    lx = along; ly = HEIGHT - 1 - across;
+    if (flipped) { lx = WIDTH - 1 - lx; ly = HEIGHT - 1 - ly; }
+  }
   x = lx; y = ly;
   return down;
 }

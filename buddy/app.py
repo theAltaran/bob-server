@@ -333,9 +333,9 @@ class Hub:
         middle = statistics.median(readings)  # talking makes the voltage dip for a moment
         return {"percent": battery.percent(middle), "volts": round(middle / 1000, 2), "at": at, "on": any(b.key == key for b in self.boxes)}
 
-    def version(self, key: int) -> str:
-        """A connected box's version, or "" if it isn't connected or hasn't said."""
-        return next((b.version for b in self.boxes if b.key == key), "")
+    def box(self, key: int) -> dict:
+        """A connected box's version, "" if it isn't connected or hasn't said, and whether it can be updated from here."""
+        return next(({"version": b.version, "updates": b.updates} for b in self.boxes if b.key == key), {"version": "", "updates": False})
 
     def tell_battery(self, who: Who) -> None:
         got = self.battery(who.key)

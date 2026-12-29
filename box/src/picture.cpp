@@ -4,6 +4,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "version.h"
+
 static const uint32_t DARK = 0x0a110e, INK = 0xe9f2ed, DIM = 0x93a89f, TOY = 0xf2c572, RED = 0xd8483b;
 static const float SIZE = 1.92f, TOP = 6;  // the page's 250 x 160 picture on a 480 x 320 screen
 static const uint32_t MOODS[] = { 0x58c98b, 0xf5b942, 0xf5b942, 0x4fb8e8, 0xa78bfa, 0x6478c8, 0xef6f5e, 0xef6f5e };
@@ -58,6 +60,17 @@ void Picture::caption(const char* w) { copy(caption_, sizeof caption_, w); }
 void Picture::note(const char* w) { copy(note_, sizeof note_, w); note_until_ = now_ + 6000; }
 void Picture::offline_note(const char* w) { copy(offline_, sizeof offline_, w); }
 void Picture::message(const char* t, const char* w) { copy(title_, sizeof title_, t); copy(message_, sizeof message_, w); }
+
+void Picture::offer(const char* v, bool asking) { copy(offered_, sizeof offered_, v); asking_ = asking && offered_[0]; }
+
+static const float BUTTON_Y = 226, BUTTON_W = 200, BUTTON_H = 66, LATER_X = 30, UPDATE_X = 250;
+
+Picture::Button Picture::button(float x, float y) const {
+  if (updating_ >= 0 || message_[0]) return NONE;
+  if (!asking_) return offered_[0] && online_ && x < 66 && y < 66 ? ARROW : NONE;
+  if (y < BUTTON_Y - 12) return NONE;
+  return x < WIDTH / 2.f ? LATER : UPDATE;
+}
 
 bool Picture::scene(const uint8_t* data, size_t size) {
   if (size < 7 || data[0] != 1 || !data[1]) return false;
@@ -219,6 +232,29 @@ void Picture::draw(Canvas& c, const uint8_t* rings) const {
   uint16_t* pixel = c.pixels;
   for (int x = c.left; x < c.right; x++) for (int y = 0; y < HEIGHT; y++) *pixel++ = shades_[(x & 3) * 4 + (y & 3)][*ring++];
 
+  if (updating_ >= 0) {
+    char title[48], number[8];
+    snprintf(title, sizeof title, "Updating to %s", offered_);
+    snprintf(number, sizeof number, "%d%%", updating_);
+    words(c, title, 80, 28, mood_, 1);
+    c.round(60, 130, 360, 26, 13, 0x2a3a34);
+    if (updating_) c.round(60, 130, fmaxf(26, 3.6f * updating_), 26, 13, mood_);
+    words(c, number, 194, 24, INK, 1);
+    words(c, "I'll restart by myself when it's done", 260, 21, DIM, 2);
+    return;
+  }
+  if (asking_) {
+    char title[48];
+    snprintf(title, sizeof title, "boB %s is ready", offered_);
+    words(c, title, 66, 30, mood_, 1);
+    words(c, "This box has " VERSION ". Update it now?", 122, 22, INK, 2);
+    words(c, "It takes about a minute, and I can't hear you until it's done", 184, 18, DIM, 2);
+    c.round(LATER_X, BUTTON_Y, BUTTON_W, BUTTON_H, 18, 0x2a3a34);
+    c.round(UPDATE_X, BUTTON_Y, BUTTON_W, BUTTON_H, 18, mood_);
+    c.text("Later", 5, { LATER_X + BUTTON_W / 2, BUTTON_Y + 42 }, 24, INK);
+    c.text("Update", 6, { UPDATE_X + BUTTON_W / 2, BUTTON_Y + 42 }, 24, DARK);
+    return;
+  }
   if (message_[0]) {
     words(c, title_, 52, 28, mood_, 1);
     const char* s = message_;
@@ -249,6 +285,12 @@ void Picture::draw(Canvas& c, const uint8_t* rings) const {
       Point corner[] = { { 4, 4 }, { WIDTH - 4, 4 }, { WIDTH - 4, HEIGHT - 4 }, { 4, HEIGHT - 4 }, { 4, 4 } };
       c.line(corner[i], corner[i + 1], 6, RED, a);
     }
+  }
+  if (offered_[0] && online_) {
+    c.oval({ 30, 30 }, 17, 17, mood_);
+    Point down[] = { { 23, 31 }, { 30, 38 }, { 37, 31 } };
+    c.line({ 30, 21 }, { 30, 37 }, 3.5f, DARK);
+    c.lines(down, 3, 3.5f, DARK);
   }
   if (muted_) {
     c.round(WIDTH - 34, 14, 12, 20, 6, DIM);

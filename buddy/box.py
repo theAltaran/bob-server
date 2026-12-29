@@ -16,7 +16,7 @@ from collections import deque
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
-from buddy import VERSION, battery
+from buddy import VERSION, battery, firmware
 from buddy.ears import RATE
 
 log = logging.getLogger("buddy.box")
@@ -39,11 +39,12 @@ class Box:
     def __init__(self, hub, who, send: Callable[[int, bytes], Awaitable[None]]) -> None:
         self._hub, self._who, self._send = hub, who, send
         self.key = who.key
-        self.version = ""  # until it says
+        self.version = self._model = ""  # until it says
+        self.updates = False  # whether it's been offered this server's version
         self._listener = hub.wake.listener() if hub.wake and hub.ears else None
         self._before: deque[bytes] = deque(maxlen=_BEFORE)
         self._take: dict | None = None  # what is being said to boB right now
-        self._state = "idle"  # idle, listening, working or talking
+        self._state = "idle"  # idle, listening, working, talking or updating
         self._claiming: asyncio.Task | None = None  # heard "Hey Bob", and finding out whether another box is nearer
         self._job: asyncio.Task | None = None  # working out what was said, or talking
         self._talks: asyncio.Queue[tuple[int, bool]] = asyncio.Queue()
@@ -108,13 +109,27 @@ class Box:
         except (ValueError, AttributeError):
             return
         if what == "hello":
-            self.version = _version(told.get("version"))
-            log.info("%s is a %s, version %s, last started because: %s", self._who.device, str(told.get("model") or "box")[:40], self.version, str(told.get("why"))[:60])
+            self.version, self._model = _version(told.get("version")), str(told.get("model") or "")[:60]
+            log.info("%s is a %s, version %s, last started because: %s%s", self._who.device, self._model or "box", self.version, str(told.get("why"))[:60],
+                     ". Its touch screen isn't answering" if told.get("touch") == 0 else "")
             if self.version != VERSION:
                 log.warning("%s has version %s, but the server has %s. They should match", self._who.device, self.version, VERSION)
-                await self._tell("state", state=self._state, note=f"I'm version {self.version} here, but {VERSION} on the server. Please update me")
+                self.updates = told.get("updates") is True and await asyncio.to_thread(firmware.program, self._model) is not None
+                if self.updates:
+                    await self._tell("offer", version=VERSION)
+                else:
+                    await self._tell("state", state=self._state, note=f"I'm version {self.version} here, but {VERSION} on the server. Please update me")
         if what == "battery" and type(told.get("mv")) is int and 0 <= told["mv"] <= 6000:
             self._hub.measured(self._who, told["mv"])
+        if what == "update" and self.updates and self._state != "updating":  # someone tapped Update on it
+            for job in filter(None, (self._job, self._claiming)):
+                job.cancel()
+            self._take, self._state = None, "updating"
+            self._job = _quietly(self._update_box())
+        if what == "failed" and self._state == "updating":
+            log.warning("%s could not update: %s", self._who.device, str(told.get("why"))[:100])
+            self._job.cancel()
+            await self._set("idle")
         if what == "tap":
             if self._state == "talking" and self._alarm:
                 self._hub.buddy(self._who.user).quiet()
@@ -158,6 +173,19 @@ class Box:
             take["spoke"], take["last"] = True, now
         if now - (take["last"] if take["spoke"] else take["start"]) > (1.2 if take["spoke"] else 6) or now - take["start"] > 30:
             await self._finish()
+
+    async def _update_box(self) -> None:
+        """Send it this server's program. It checks it, restarts, and connects again."""
+        program = await asyncio.to_thread(firmware.program, self._model)
+        if program is None:
+            return await self._set("idle", "I can't find the update on the server")
+        log.info("updating %s from %s to %s", self._who.device, self.version, VERSION)
+        await self._tell("update", size=len(program))
+        for at in range(0, len(program), 4096):
+            await self._send(_BINARY, b"F" + program[at:at + 4096])
+        await asyncio.sleep(90)  # it's gone long before this
+        log.warning("%s got the update, but didn't restart", self._who.device)
+        await self._set("idle")
 
     # --- hearing you out ---
 
@@ -242,7 +270,7 @@ class Box:
                     self._job = _quietly(self._ring())
                     await asyncio.wait([self._job])
                 continue
-            while self._state in ("listening", "working"):
+            while self._state in ("listening", "working", "updating"):
                 await asyncio.sleep(0.1)
             self._job = _quietly(self._talk(message, alarm))
             await asyncio.wait([self._job])
@@ -341,7 +369,7 @@ class Box:
 
     async def _play(self, name: str) -> None:
         path = _SHOW / f"{name}.bin"
-        if self._state == "listening" or not re.fullmatch(r"\w+", name) or not path.is_file():
+        if self._state in ("listening", "updating") or not re.fullmatch(r"\w+", name) or not path.is_file():
             return
         data = path.read_bytes()
         self._scene_until = time.monotonic() + (0 if name == "wheel" else 15)

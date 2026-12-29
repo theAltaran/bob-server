@@ -127,7 +127,7 @@ const Settings = (() => {
       const item = el("div", "item"), head = el("div", "row"), can = k.permissions.map(p => me.all[p]).join(", ");
       head.append(el("strong", "", k.name), button("Remove", () => confirm(`Remove ${k.name}? Its key stops working right away.`) && act("/account/keys/delete", { id: k.id }, "Removed.")));
       item.append(head, el("small", "", `${can || "Chat only"} · last used ${when(k.seen)}`));
-      if (k.version) item.append(el("small", k.version === me.version ? "" : "bad", k.version === me.version ? `Version ${k.version}` : `Version ${k.version}, but the server is ${me.version}. They need to match, so update the older one.`));
+      if (k.version) item.append(el("small", k.version === me.version ? "" : "bad", k.version === me.version ? `Version ${k.version}` : `Version ${k.version}, but the server is ${me.version}. ` + (k.updates ? "Tap Update on its screen, or the arrow in its corner." : "They need to match, so update the older one.")));
       const charge = el("small", "", level(k.battery)); charge.id = "battery" + k.id; item.append(charge);
       return item;
     });

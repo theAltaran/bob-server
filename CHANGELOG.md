@@ -3,6 +3,26 @@
 The server and the desk box share one version number and are released together. Up to 0.6 they were only counted for the box,
 as "revision 6" and so on; the numbers here are the same ones with 0. in front.
 
+## 0.7.4
+- Each version's files for the boxes have their own folder in `releases/`.
+
+## 0.7.3
+- Nothing new: made to try updating a box over Wi-Fi.
+
+## 0.7.2
+- The touch screen works. It noticed only the first touch after starting, and thought that finger never let go.
+- A short press of BOOT answers the update question too, in case the touch screen doesn't work.
+- The server's log says so if a box's touch screen isn't answering.
+
+## 0.7.1
+- After an update over Wi-Fi, the box says so when it's back.
+
+## 0.7
+- The server updates the boxes over Wi-Fi. A box that doesn't match asks on its screen, and nothing happens until someone taps Update.
+  This works from 0.7 on, so 0.7 itself still has to be loaded by USB.
+- If a new program doesn't start, or can't reach boB within 5 minutes, the box goes back to the one it had.
+- The file for updating a box by USB is now loaded at `0xe000`, not `0x10000`. It still keeps the box's settings.
+
 ## 0.6
 - One version for the server and the box. Settings, the server's log and the box show it, and boB says so when a box doesn't match.
 - The box measures its battery every 30 seconds. Ask "how's your battery?" for a gauge, or look in Settings under Devices.

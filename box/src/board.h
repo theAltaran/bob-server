@@ -15,6 +15,7 @@ void turned(bool upside_down);
 bool turned();
 
 bool touch(int& x, int& y);
+int touch_points();  // how many fingers it can follow, 0 if the touch chip hasn't answered
 
 int battery();  // millivolts. About 4200 on USB power without a battery
 

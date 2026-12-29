@@ -21,6 +21,11 @@ class Picture {
   void loud(float level) { mouth_ += (level - mouth_) * .5f; }  // how loud boB is right now, 0 to 1
   void volume(int percent) { volume_ = percent; volume_until_ = now_ + 1500; }
   void battery(int percent) { battery_ = percent; battery_until_ = now_ + 10000; }  // a gauge, for a few seconds
+  // Asking to update. `version` "" for nothing to ask; while not `asking` it's only an arrow in the corner.
+  void offer(const char* version, bool asking);
+  void updating(int percent) { updating_ = percent; }  // the whole screen, while a new program loads. -1 to stop
+  enum Button { NONE, LATER, UPDATE, ARROW };
+  Button button(float x, float y) const;  // what's under a finger
   void message(const char* title, const char* words);  // the whole screen as text, e.g. for setup. Lines split by \n; "" to stop
   bool scene(const uint8_t* data, size_t size);  // must stay valid until scene_over()
   void end_scene() { data_ = nullptr; }
@@ -39,11 +44,11 @@ class Picture {
   uint32_t now_ = 0, face_at_ = 0, scene_at_ = 0, note_until_ = 0, volume_until_ = 0, battery_until_ = 0, blink_at_ = 3000, antic_at_ = 4000, antic_until_ = 0, seed_ = 1;
   Face face_ = CONTENT;
   State state_ = IDLE;
-  bool online_ = false, muted_ = false, loops_ = false, lowers_ = false;
-  int volume_ = 0, battery_ = 0, antic_ = -1, fps_ = 20;
+  bool asking_ = false, online_ = false, muted_ = false, loops_ = false, lowers_ = false;
+  int volume_ = 0, battery_ = 0, updating_ = -1, antic_ = -1, fps_ = 20;
   float mouth_ = 0, show_ = 0, gaze_x_ = 0, gaze_y_ = 0, blink_ = 1, drop_ = 0;
   uint32_t mood_ = 0x58c98b;
-  char caption_[160] = "", note_[160] = "", offline_[160] = "", title_[48] = "", message_[400] = "";
+  char caption_[160] = "", note_[160] = "", offline_[160] = "", title_[48] = "", message_[400] = "", offered_[24] = "";
   const uint8_t *data_ = nullptr, *end_ = nullptr, *frame_ = nullptr;
   size_t size_ = 0;
   uint32_t at_frame_ = 0;

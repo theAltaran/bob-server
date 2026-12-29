@@ -1,12 +1,16 @@
 // boB on your desk. This only shows, listens and speaks: what boB does is decided by the server (buddy/box.py).
 //
 // Tap: talk to boB, or stop him talking. Hold for a second: microphone off or on. Slide up or down: volume.
+// When boB's server has another version, the screen asks whether to update, and only a tap on Update does it.
+// A short press of BOOT does the same, in case the touch screen doesn't work.
 // BOOT button for three seconds: Wi-Fi setup. So does holding the screen for six, but only while there's no connection.
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <NetworkClientSecure.h>
+#include <Update.h>
 #include <WiFi.h>
 #include <atomic>
+#include <esp_ota_ops.h>
 #include <freertos/idf_additions.h>
 #include <freertos/stream_buffer.h>
 
@@ -26,12 +30,14 @@ static Picture picture;
 static uint8_t* rings;
 static StreamBufferHandle_t heard, speech;
 static std::atomic<bool> muted{ false }, connected{ false }, hush{ false };
+static std::atomic<bool> agreed{ false }, updating{ false };  // Update was tapped; a new program is being loaded
+static std::atomic<bool> unproven{ false };  // a new program that hasn't reached boB yet
 static std::atomic<float> level{ 0 };
 static bool sound = false, talking = false;
 static String why;  // the reason for the last start, for the server's log
 
 // From the network to the screen, and taps the other way.
-enum What { ONLINE, FACE, STATE, SCENE, END, NOTE, BATTERY };
+enum What { ONLINE, FACE, STATE, SCENE, END, NOTE, BATTERY, OFFER, PROGRESS };
 struct News { What what; int n; uint8_t* data; char text[160]; };
 static QueueHandle_t news, taps;
 
@@ -48,7 +54,7 @@ static void microphone_task(void*) {
   while (true) {
     size_t n = 0;
     while (n < PIECE) { size_t got = board::hear(piece + n, PIECE - n); if (!got) delay(5); n += got; }
-    if (connected && !muted && xStreamBufferSpacesAvailable(heard) >= PIECE) xStreamBufferSend(heard, piece, PIECE, 0);
+    if (connected && !muted && !updating && xStreamBufferSpacesAvailable(heard) >= PIECE) xStreamBufferSend(heard, piece, PIECE, 0);
   }
 }
 
@@ -94,10 +100,51 @@ static bool send(Client& c, uint8_t kind, size_t size) {  // from outgoing + 8
   return c.write(start, total) == total;
 }
 
+// A new program goes in the box's other slot, so this one stays whole until the new one has been checked.
+static size_t update_size = 0, update_have = 0;
+
+static void update_stop() {
+  if (!updating) return;
+  Update.abort();
+  updating = false;
+  tell(PROGRESS, -1);
+}
+
+static void update_failed(Client& c) {
+  int n = snprintf((char*)outgoing + 8, 200, "{\"t\":\"failed\",\"why\":\"%s\"}", Update.errorString());
+  Serial.printf("update failed: %s\n", Update.errorString());
+  send(c, 1, min(n, 199));
+  update_stop();
+}
+
+static void update_start(Client& c, size_t size) {
+  if (!agreed.exchange(false) || updating) return;  // never without a tap
+  updating = true;
+  update_size = size; update_have = 0;
+  if (!Update.begin(size)) return update_failed(c);
+  tell(PROGRESS, 0);
+}
+
+static void update_piece(Client& c, uint8_t* data, size_t size) {
+  if (!updating) return;
+  if (update_have + size > update_size || Update.write(data, size) != size) return update_failed(c);
+  int before = update_have * 100ull / update_size;
+  update_have += size;
+  int now = update_have * 100ull / update_size;
+  if (now != before) tell(PROGRESS, now);
+  if (update_have < update_size) return;
+  if (!Update.end()) return update_failed(c);  // checks all of it
+  Preferences p;
+  p.begin("bob", false); p.putString("why", "updated from " VERSION); p.end();
+  delay(700);  // to show 100%
+  ESP.restart();
+}
+
 static void received(Client& c, uint8_t kind, uint8_t* data, size_t size) {
   if (kind == 8) return c.stop();
   if (kind == 9 && size <= 125) { memcpy(outgoing + 8, data, size); send(c, 10, size); return; }
   if (kind == 2 && size > 1 && data[0] == 'A') { xStreamBufferSend(speech, data + 1, size - 1, 0); return; }
+  if (kind == 2 && size > 1 && data[0] == 'F') return update_piece(c, data + 1, size - 1);
   if (kind == 2 && size > 1 && data[0] == 'S') {
     if (!scene || scene_have + size - 1 > scene_size) return;
     memcpy(scene + scene_have, data + 1, size - 1);
@@ -109,7 +156,12 @@ static void received(Client& c, uint8_t kind, uint8_t* data, size_t size) {
   JsonDocument d;
   if (deserializeJson(d, (const char*)data, size)) return;
   String t = d["t"] | "";
-  if (t == "hello") board::gain(d["gain"] | 4);
+  if (t == "hello") {
+    board::gain(d["gain"] | 4);
+    if (unproven.exchange(false)) esp_ota_mark_app_valid_cancel_rollback();  // it works: keep this program
+  }
+  else if (t == "offer") tell(OFFER, 0, d["version"] | "");
+  else if (t == "update") update_start(c, d["size"] | 0);
   else if (t == "face") tell(FACE, face_named(d["face"] | "content"), d["caption"] | "");
   else if (t == "state") {
     String s = d["state"] | "idle";
@@ -165,6 +217,8 @@ static const char* dial(Client*& client) {  // null if it worked, or what's wron
          code == 404 ? "boB needs updating on the server" : "boB gave a strange answer";
 }
 
+static const char* const TAPS[] = { "tap", "muted", "update" };
+
 static void network_task(void*) {
   static uint8_t incoming[2048];
   WiFi.mode(WIFI_STA);
@@ -193,13 +247,13 @@ static void network_task(void*) {
     while (xQueueReceive(taps, &old, 0)) {}
     connected = true;
     tell(ONLINE, 1);
-    send(*client, 1, snprintf((char*)outgoing + 8, 250, "{\"t\":\"hello\",\"model\":\"" MODEL "\",\"version\":\"%s\",\"why\":\"%s\"}", VERSION, why.c_str()));
+    send(*client, 1, snprintf((char*)outgoing + 8, 250, "{\"t\":\"hello\",\"model\":\"" MODEL "\",\"version\":\"%s\",\"updates\":true,\"touch\":%d,\"why\":\"%s\"}", VERSION, board::touch_points(), why.c_str()));
     uint32_t last_in = millis(), last_ping = millis(), measured = 0;
     bool ok = true;
     while (ok && client->connected()) {
       int tap;
       while (ok && xQueueReceive(taps, &tap, 0)) {
-        size_t n = sprintf((char*)outgoing + 8, "{\"t\":\"%s\"}", tap ? "muted" : "tap");
+        size_t n = sprintf((char*)outgoing + 8, "{\"t\":\"%s\"}", TAPS[tap]);
         ok = send(*client, 1, n);
       }
       while (ok && xStreamBufferBytesAvailable(heard) >= PIECE) {
@@ -211,7 +265,7 @@ static void network_task(void*) {
         if (n <= 0) break;
         last_in = millis();
         ok = reader.feed(incoming, n, [&](uint8_t kind, uint8_t* data, size_t size) { received(*client, kind, data, size); });
-        if (xStreamBufferBytesAvailable(heard) >= PIECE) break;  // don't let the microphone wait on a long scene
+        if (xStreamBufferBytesAvailable(heard) >= PIECE || millis() - last_ping > 8000) break;  // don't let the microphone wait on a long scene
       }
       if (ok && (!measured || millis() - measured > 30000)) {
         measured = millis();
@@ -223,6 +277,8 @@ static void network_task(void*) {
     }
     client->stop();
     connected = false;
+    agreed = false;
+    update_stop();
     hush = sound;
     free(scene); scene = nullptr;
     Serial.println("lost boB");
@@ -235,6 +291,10 @@ static void network_task(void*) {
 
 static uint8_t* showing = nullptr;
 static bool wheel = false, coming_wheel = false;
+static char offered[24] = "";  // the version boB has for us, if it isn't this one
+static bool asking = false;
+static uint32_t asked_at = 0;
+static State doing = IDLE;
 
 static void draw() {
   picture.step(millis());
@@ -252,12 +312,17 @@ static void hear_news() {
   while (xQueueReceive(news, &e, 0)) switch (e.what) {
     case ONLINE:
       picture.online(e.n);
-      if (static bool said = false; e.n && !said) { said = true; picture.note("boB " VERSION); }
-      if (!e.n) { talking = false; picture.state(IDLE); picture.end_scene(); picture.offline_note(e.text); }
+      if (static bool said = false; e.n && !said) { said = true; picture.note(why.indexOf("updated from") >= 0 ? "All updated! I'm boB " VERSION " now" : "boB " VERSION); }
+      if (!e.n) { offered[0] = 0; asking = false; doing = IDLE; talking = false; picture.state(IDLE); picture.end_scene(); picture.offline_note(e.text); }
       break;
     case FACE: picture.caption(e.text); picture.face((Face)e.n); break;
-    case STATE: talking = e.n == TALKING; picture.state((State)e.n); if (e.text[0]) picture.note(e.text); break;
+    case STATE: doing = (State)e.n; talking = e.n == TALKING; picture.state((State)e.n); if (e.text[0]) picture.note(e.text); break;
     case NOTE: coming_wheel = !strcmp(e.text, "wheel"); break;
+    case OFFER: strlcpy(offered, e.text, sizeof offered); asking = true; asked_at = millis(); break;
+    case PROGRESS:
+      picture.updating(e.n);
+      if (e.n < 0) picture.note("The update didn't work, so I'm still on " VERSION);
+      break;
     case BATTERY: picture.battery(e.n); break;
     case END: if (!e.n || wheel) picture.end_scene(); break;
     case SCENE:
@@ -292,14 +357,38 @@ static void ask_for_setup(const char* reason) {  // restart into it, so it has t
   ESP.restart();
 }
 
+static void ask() {  // for a minute, unless there's something else going on. After that it's an arrow in the corner
+  if (millis() - asked_at > 60000) asking = false;
+  picture.offer(offered, asking && doing == IDLE);
+}
+
+static void update_now() {
+  static int yes = 2;
+  asking = false; agreed = true;
+  picture.note("Getting the update");
+  xQueueSend(taps, &yes, 0);
+}
+
+static bool pressed_button(int x, int y) {
+  switch (picture.button(x, y)) {
+    case Picture::LATER: asking = false; return true;
+    case Picture::ARROW:
+      if (doing != IDLE) return false;  // stopping an alarm comes first
+      asking = true; asked_at = millis(); return true;
+    case Picture::UPDATE: update_now(); return true;
+    default: return asking && doing == IDLE;  // a miss does nothing
+  }
+}
+
 static void fingers() {
   static bool down = false, slid = false;
   static uint32_t from, seen;
-  static int start, volume;
+  static int start, across, volume;
   int x, y;
+  if (updating) { down = false; return; }
   bool now = board::touch(x, y);
   if (now) seen = millis();
-  if (now && !down) { down = true; slid = false; from = millis(); start = y; volume = settings.volume; return; }
+  if (now && !down) { down = true; slid = false; from = millis(); start = y; across = x; volume = settings.volume; return; }
   if (!down) return;
   if (now) {
     if (abs(y - start) > 24) slid = true;
@@ -314,6 +403,7 @@ static void fingers() {
   down = false;
   int tap = 0, long_press = 1;
   if (slid) settings.save();
+  else if (pressed_button(across, start)) {}
   else if (seen - from > 900) {
     muted = !muted;
     picture.muted(muted);
@@ -321,6 +411,8 @@ static void fingers() {
   } else if (muted && !talking) picture.note("My microphone is off. Hold me for a second to turn it on");
   else xQueueSend(taps, &tap, 0);
 }
+
+extern "C" bool verifyRollbackLater() { return true; }  // Arduino would call a new program good before it has done anything
 
 void setup() {
   Serial.begin(115200);
@@ -336,6 +428,8 @@ void setup() {
   Serial.printf("boB's box, " MODEL ", version " VERSION ". PSRAM %u, sound %s\n", (unsigned)ESP.getPsramSize(), sound ? "ok" : "NOT FOUND");
   if (!rings || !heard || !speech) { Serial.println("not enough memory: is PSRAM on?"); while (true) delay(1000); }
   make_rings(rings);
+  esp_ota_img_states_t slot;
+  unproven = esp_ota_get_state_partition(esp_ota_get_running_partition(), &slot) == ESP_OK && slot == ESP_OTA_IMG_PENDING_VERIFY;
   Preferences p;
   p.begin("bob", false);
   bool asked = p.getBool("setup", false);
@@ -358,10 +452,17 @@ void loop() {
   static uint32_t pressed = 0, frames = 0, counted = 0;
   uint32_t start = millis();
   hear_news();
+  ask();
   fingers();
+  if (unproven && start > 300000) esp_ota_mark_app_invalid_rollback_and_reboot();  // back to the program that worked
   picture.loud(level);
   draw();
-  if (digitalRead(BOOT_BUTTON)) pressed = 0;
+  if (digitalRead(BOOT_BUTTON) || updating) {
+    if (pressed && start - pressed > 60 && offered[0] && !updating) {
+      if (asking) update_now(); else { asking = true; asked_at = start; }
+    }
+    pressed = 0;
+  }
   else if (!pressed) pressed = start;
   else if (start - pressed > 3000) ask_for_setup("BOOT held for setup");
   frames++;

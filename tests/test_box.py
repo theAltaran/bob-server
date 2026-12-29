@@ -23,7 +23,7 @@ class FakeBox:
 
     def __init__(self, reader, writer):
         self.reader, self.writer = reader, writer
-        self.told, self.sound, self.scenes, self.closed = [], 0, b"", False
+        self.told, self.sound, self.scenes, self.program, self.closed = [], 0, b"", b"", False
         self.task = asyncio.create_task(self.read())
 
     async def read(self):
@@ -41,6 +41,8 @@ class FakeBox:
                 self.told.append(json.loads(data))
             elif kind == 2 and data[:1] == b"A":
                 self.sound += len(data) - 1
+            elif kind == 2 and data[:1] == b"F":
+                self.program += data[1:]
             elif kind == 2:
                 self.scenes += data[1:]
             elif kind == 8:

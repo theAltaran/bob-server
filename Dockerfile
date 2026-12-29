@@ -24,6 +24,7 @@ ADD --chmod=644 --checksum=sha256:929c5252409436dce1b38a75d1abbcb5e132d170d8e324
 ADD --chmod=644 --checksum=sha256:ff77588746d3a2595d32ab5b69ffd7b95ce2441ac57533cb66fc3eb575a115cf https://huggingface.co/Systran/faster-whisper-base.en/resolve/main/vocabulary.txt ears/
 RUN pip install --no-cache-dir --root-user-action=ignore piper-tts==1.9.2 faster-whisper==1.2.1
 COPY wake ./wake
+COPY releases ./releases
 COPY buddy ./buddy
 # The speech library (ONNX Runtime) reports usage to Microsoft unless told not to.
 ENV ORT_DISABLE_TELEMETRY=1 HF_HUB_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1
