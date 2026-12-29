@@ -12,6 +12,7 @@ import re
 import urllib.request
 from datetime import datetime
 
+from buddy import personality
 from buddy.home import Home, is_order, is_rule, needs_asking, request_in, scene_for, seen, worth_rephrasing
 from buddy.store import Store, best_match, words
 from buddy.when import parse_repeat, parse_when, say_when
@@ -103,6 +104,28 @@ _YES = re.compile(r"\W*(yes|yeah|yep|yup|sure|ok|okay|do it|go ahead|please do|c
 _NO = re.compile(r"\W*(no|nope|nah|don['’]t|stop|cancel|never ?mind)\b", re.I)
 
 
+_POLITELY = r"\W*(?:(?:hey|ok|okay|please|(?:can|could|would|will) you|i (?:need|want|would like)(?: you)?(?: to)?|i['’]d like(?: you)?(?: to)?|let['’]s)\W+)*"
+#: "Set a reminder" and "remind me at 5" don't say what about, "set a timer" doesn't say for how long.
+_BARE = re.compile(_POLITELY + r"(?:(?:make|set|create|add|start|give|have|get)(?: up)?(?: me)?\W+)?(?:(?:an?|another)\W+)?(?:new\W+)?"
+                   r"(remind me|reminder|alarm|timer)\b(.*)", re.I | re.S)
+_BARE_LIST = re.compile(_POLITELY + r"(?:add|put|write)\W+(?:(?:something|some things|stuff|things|a few things|items?|an item)\W+)?(?:to|on|onto|in)\W+"
+                        r"(?:(?:my|the|a)\W+)?([\w -]*?)\W*list(?: please| for me)*\W*", re.I)
+_FILLER = re.compile(r"\b(?:for me|please|thanks|thank you|(?:to do |of |about |for )?something)\b|[^\w:]+", re.I)
+_TIME_WORDS = re.compile(
+    r"(?:\s*\b(?:at|by|around|about|in|for|on|the|this|next|every|each|and|an?|half|couple|of|today|tonight|tomorrow|daily|weekly|morning|noon|lunchtime"
+    r"|afternoon|evening|night|midnight|\w+day|o|clock|[ap]\s?m|[ap]|m|\d+(?::\d+)?(?:[ap]m)?|one|two|three|four|five|six|seven|eight|nine|ten|fifteen"
+    r"|twenty|thirty|forty|seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?)\b)*\s*", re.I)
+_DROP = re.compile(r"\W*(?:no|nope|nah|stop|cancel|never ?mind|forget it|nothing)(?:\W+(?:it|that|thanks|thank you|bob))*\W*", re.I)
+_ASKS = re.compile(r"\W*(?:what|who|when|where|why|how|does|did|can you|could you|is|are)\b", re.I)  # not "do": "do the dishes" is an answer
+_LEAD = re.compile(r"^\W*(?:(?:it['’]?s|it is|um|uh|please|remind me|to|about|for|add|that)\W+)*", re.I)
+
+
+def _only_time(text: str) -> str | None:
+    """`text` tidied up if it says nothing but a time ("" for nothing at all), or None if there is more to it."""
+    rest = _FILLER.sub(" ", text).strip()
+    return rest if _TIME_WORDS.fullmatch(rest) else None
+
+
 class BrainError(Exception):
     """The model could not be reached or gave nothing usable."""
 
@@ -115,6 +138,7 @@ class Brain:
         self._timeout = timeout
         self.scene = ""  # what the stick figures should act out for the last message, see show.js
         self._waiting: str | None = None  # a reminder that still needs a time
+        self._asked: str | None = None  # a request with a gap in it, waiting for "what about?"
         self._link = home
         self.home: Home | None = None  # the house, while answering someone who is allowed to use it
         self._confirm: str | None = None  # something in the house, waiting for a yes
@@ -157,10 +181,11 @@ class Brain:
     # --- call 2: talk ---
 
     def chat(self, text: str, now: datetime, before: int, learned: list[str] = ()) -> dict:
+        style = personality.read(self.store.setting("personality"))
         facts = "\n".join(f"- {f['text']}" for f in self.store.facts()[-60:]) or "- nothing yet"
         system = (
-            f"You are {self.name}, an assistant with a little cartoon face who lives on the user's home server and talks through a web page. You are warm, playful and a little cheeky, "
-            "and genuinely useful. Talk like a friend: short, natural, usually one to three sentences. Answer the "
+            f"You are {self.name}, an assistant with a little cartoon face who lives on the user's home server and talks through a web page. {personality.manner(style)} "
+            f"You are also genuinely useful. Talk like a friend: natural, {personality.LENGTHS[style['length']][1]}. Answer the "
             "question first. Don't end every reply with a question.\n"
             f"It is {now:%A, %B} {now.day}, {now.year}, {now:%I:%M %p}.\n"
             "You can chat, answer general questions, remember things, set reminders and timers, and keep lists. You "
@@ -177,10 +202,13 @@ class Brain:
         messages = [{"role": "system", "content": system}, *history, {"role": "user", "content": text}]
         if learned:
             messages[-1]["content"] += "\n(You just saved this to memory: " + "; ".join(learned) + ")"
+        nudge = personality.nudge(style)
+        if nudge:
+            messages[-1]["content"] += f"\n({nudge})"
         said = {m["content"].strip().lower() for m in history if m["role"] == "assistant"}
         for temperature in (0.7, 1.0):
             got = self._ask(messages, _CHAT_SCHEMA, temperature)
-            reply = str(got.get("reply", "")).strip()
+            reply = personality.tidy(style, str(got.get("reply", "")).strip())
             if reply and reply.lower() not in said:
                 break  # a word-for-word repeat gets one more try
         if not reply:
@@ -199,18 +227,28 @@ class Brain:
         self.home = self._link if message.get("home") is True else None
         if self.home is None:
             self._confirm = None  # a "yes" must come from someone allowed to say it
-        return {**self._answer(message, now), "scene": self.scene}
+        got = self._answer(message, now)
+        if got.pop("done", False) and got["face"] == "happy":
+            got["reply"] = " ".join(filter(None, (personality.opener(personality.read(self.store.setting("personality"))), got["reply"])))
+        return {**got, "scene": self.scene}
 
     def _answer(self, message: dict, now: datetime) -> dict:
         text = message["text"]
         waiting, self._waiting = self._waiting, None
+        asked, self._asked = self._asked, None
+        if (waiting or asked) and _DROP.fullmatch(text):
+            return {"reply": "Okay, never mind.", "thought": "Forgotten already.", "face": "content"}
         if waiting and len(text.split()) <= 8 and parse_when(_as_time(text), now):
             reply, thought, face = self._save_reminder(waiting, _as_time(text), now)
-            return {"reply": reply, "thought": thought, "face": face}
-        done = self._house(text, bool(message.get("unsure")))
+            return {"reply": reply, "thought": thought, "face": face, "done": True}
+        done = self._incomplete(text, now) or (asked and self._completed(asked, text, now))
         if done:
             reply, thought, face = done
-            return {"reply": reply, "thought": thought, "face": face}
+            return {"reply": reply, "thought": thought, "face": face, "done": True}
+        done = self._house(text, bool(message.get("unsure")), message.get("home") is True)
+        if done:
+            reply, thought, face = done
+            return {"reply": reply, "thought": thought, "face": face, "done": True}
         got = self.understand(text)
         learned = [f for f in got["facts"] if self.store.add_fact(f)]
         if learned:
@@ -218,11 +256,59 @@ class Brain:
         done = self._act(got, text, now)
         if done:
             reply, thought, face = done
-            return {"reply": reply, "thought": thought, "face": face}
+            return {"reply": reply, "thought": thought, "face": face, "done": True}
         return self.chat(text, now, message["id"], learned)
 
-    def _house(self, text: str, unsure: bool) -> tuple[str, str, str] | None:
+    def connect(self, home: Home | None) -> None:
+        """Use this Home Assistant from now on. A "yes" meant for the old one doesn't count."""
+        self._link, self._confirm = home, None
+
+    def drop(self) -> None:
+        """They said "never mind" to whatever was asked last."""
+        self._waiting = self._asked = self._confirm = None
+
+    def _incomplete(self, text: str, now: datetime) -> tuple[str, str, str] | None:
+        """A request that leaves out what it's about: ask, and remember what the answer is for."""
+        found = _BARE_LIST.fullmatch(text)
+        if found:
+            name = found[1].strip().lower() or "to-do"
+            self._asked = f"add {{}} to my {name} list"
+            return f"Sure. What should I add to your {name} list?", "Pen ready.", "curious"
+        found = _BARE.fullmatch(text)
+        when = _only_time(found[2]) if found else None
+        if when is None:
+            return None
+        kind = found[1].lower()
+        if kind in ("timer", "alarm"):
+            return self.set_reminder(kind, text, now)
+        self._asked = f"remind me to {{}} {when}"
+        return "Sure. What should I remind you about?", "Need the details.", "curious"
+
+    def _completed(self, asked: str, text: str, now: datetime) -> tuple[str, str, str] | None:
+        """The answer to that question, or None if they moved on to something else."""
+        if _ASKS.match(text) or len(text.split()) > 25 or request_in(text):
+            return None
+        if "remind" in asked and _only_time(text):
+            self._asked = f"{asked} {_only_time(text)}"
+            return "And what should I remind you about?", "Need the details.", "curious"
+        said = _LEAD.sub("", text).strip(" .!?")
+        if not said:
+            return None
+        request = asked.replace("{}", said).strip()
+        if "remind" in asked:
+            parts = said.split()
+            for n in range(1, len(parts)):  # "call mom at 5" is about "call mom"
+                when = _only_time(" ".join(parts[n:]))
+                if when and parse_when(when, now):
+                    return self.set_reminder(" ".join(parts[:n]), request, now)
+            return self.set_reminder(said, request, now)
+        return self._act({**self.understand(request), "intent": "add_to_list"}, request, now)
+
+    def _house(self, text: str, unsure: bool, may: bool) -> tuple[str, str, str] | None:
         if self.home is None:
+            wanted = request_in(text)
+            if may and wanted and wanted[1]:
+                return ("I'm not connected to your Home Assistant yet. You can set that up in Settings.", "No house yet.", "content")
             return None
         confirm, self._confirm = self._confirm, None
         if confirm and _YES.match(text):
@@ -241,7 +327,7 @@ class Brain:
         if is_rule(text, self.home.protect):
             kept = ", ".join(self.home.protect) or "nothing yet"
             return (f"I can't make rules like that by chatting. Protected from group commands right now: {kept}. "
-                    "To change that, edit HA_PROTECT in my settings.", "Rules live in settings.", "content")
+                    "To change that, open Settings and look under Home Assistant.", "Rules live in settings.", "content")
         if found is None and worth_rephrasing(text):
             found = self._rephrase(text)
             if found is None and is_order(text):
@@ -319,6 +405,8 @@ class Brain:
             subject = re.sub(r"^.*?\bremind me\b\s*(to|about|that)?\s*", "", text, flags=re.I).strip(" .!?") or "you asked me to nudge you"
         if parse_when(text, now) is None:
             self._waiting = subject
+            if subject == "timer":
+                return "Sure. For how long?", "Need a time.", "curious"
             return "Sure. When should I remind you?", "Need a time.", "curious"
         return self._save_reminder(subject, text, now)
 
@@ -366,7 +454,7 @@ class Brain:
 
 
 def _describe(r: dict, now: datetime) -> str:
-    return say_when(datetime.fromtimestamp(r["due"]), now) + {"daily": ", every day", "weekly": ", every week"}.get(r["repeat"], "")
+    return say_when(datetime.fromtimestamp(r["due"], now.tzinfo), now) + {"daily": ", every day", "weekly": ", every week"}.get(r["repeat"], "")
 
 
 def _as_time(text: str) -> str:
@@ -374,7 +462,7 @@ def _as_time(text: str) -> str:
     text = text.strip().rstrip(".!")
     if re.fullmatch(r"\d{1,2}(:\d{2})?", text):
         return f"at {text}"
-    return f"in {text}" if re.match(r"(\d+|an?|half an)\s+(sec|min|hour|hr|day|week)", text, re.I) else text
+    return f"in {text}" if re.match(r"(\d+|an?|half an|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty|forty five)\s+(sec|min|hour|hr|day|week)", text, re.I) else text
 
 
 def _join(things: list[str]) -> str:

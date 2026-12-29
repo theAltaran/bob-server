@@ -1,0 +1,328 @@
+import asyncio
+import hashlib
+import io
+import json
+import struct
+import wave
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+from test_accounts import make_key
+from test_app import request, site, until  # noqa: F401
+
+np = pytest.importorskip("numpy")
+from buddy import box as module  # noqa: E402
+
+LOUD = (np.sin(np.arange(1280) / 5) * 9000).astype("<i2").tobytes()
+QUIET = (np.sin(np.arange(1280) / 5) * 30).astype("<i2").tobytes()
+
+
+class FakeBox:
+    """The desk box's side of the conversation."""
+
+    def __init__(self, reader, writer):
+        self.reader, self.writer = reader, writer
+        self.told, self.sound, self.scenes, self.closed = [], 0, b"", False
+        self.task = asyncio.create_task(self.read())
+
+    async def read(self):
+        while True:
+            try:
+                first, size = await self.reader.readexactly(2)
+                if size == 126:
+                    size = struct.unpack(">H", await self.reader.readexactly(2))[0]
+                data = await self.reader.readexactly(size)
+            except asyncio.IncompleteReadError:
+                self.closed = True
+                return
+            kind = first & 15
+            if kind == 1:
+                self.told.append(json.loads(data))
+            elif kind == 2 and data[:1] == b"A":
+                self.sound += len(data) - 1
+            elif kind == 2:
+                self.scenes += data[1:]
+            elif kind == 8:
+                self.closed = True
+
+    def send(self, data, kind=2):
+        head = bytes([128 | kind]) + (bytes([128 | len(data)]) if len(data) < 126 else b"\xfe" + struct.pack(">H", len(data)))
+        self.writer.write(head + bytes(4) + data)
+
+    def tap(self):
+        self.send(b'{"t":"tap"}', 1)
+
+    def states(self):
+        return [t["state"] for t in self.told if t["t"] == "state"]
+
+
+async def dial(port, key):
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    writer.write((f"GET /api/v1/box HTTP/1.1\r\nHost: bob\r\nAuthorization: {key['Authorization']}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                  "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())
+    assert b" 101 " in await reader.readuntil(b"\r\n\r\n")
+    return FakeBox(reader, writer)
+
+
+@pytest.fixture
+async def desk(site, monkeypatch):
+    buddy, port = site
+    out = io.BytesIO()
+    with wave.open(out, "wb") as f:
+        f.setparams((1, 2, 22050, 0, "NONE", ""))
+        f.writeframes(bytes(22050))  # half a second
+    monkeypatch.setattr(buddy.hub.voice, "say", lambda *a: out.getvalue(), raising=False)
+    monkeypatch.setattr(buddy.hub.ears, "hear", lambda samples: ("Hey Bob, hello there.", True), raising=False)
+    box = await dial(port, await make_key(port))
+    yield buddy, port, box
+    box.task.cancel()
+    box.writer.close()
+
+
+async def speak(box, loud=8, quiet=40):
+    """Talk for a while, then stop talking, in real time but faster than speech."""
+    box.send(QUIET)
+    await asyncio.sleep(0.55)
+    for piece in [LOUD] * loud + [QUIET] * quiet:
+        box.send(piece)
+        await asyncio.sleep(0.04)
+
+
+async def test_a_whole_conversation(desk):
+    buddy, port, box = desk
+    await until(lambda: box.told)
+    assert box.told[0]["t"] == "hello"
+    box.tap()
+    await until(lambda: box.states() == ["listening"])
+    await speak(box)
+    await until(lambda: box.states()[-2:] == ["talking", "idle"])
+    assert box.states() == ["listening", "working", "idle", "talking", "idle"]
+    assert [m["text"] for m in buddy.store.messages(9)] == ["Hello there.", "you said Hello there."]
+    assert box.sound >= 16000  # the ding, and half a second of speech at the box's own rate
+    wheel = Path(module.__file__).with_name("show") / "wheel.bin"
+    assert box.scenes.startswith(wheel.read_bytes())
+
+
+async def test_the_wake_word_starts_it_and_silence_ends_it(desk, monkeypatch):
+    buddy, port, box = desk
+    monkeypatch.setattr(buddy.hub.wake, "feed", lambda data: ["hey"] if data == LOUD else [], raising=False)
+    box.send(LOUD)
+    await until(lambda: box.states() == ["listening"])
+    box.tap()  # nothing said yet, so this just stops it
+    await until(lambda: box.states()[-1] == "idle")
+    assert buddy.store.messages(9) == []
+
+
+async def test_a_tap_stops_him_talking(desk, monkeypatch):
+    buddy, port, box = desk
+    message = buddy.store.add_message("alarm", "One is a sentence here. Two is a sentence here. Three is a sentence here. Four is a sentence here.")
+    buddy.broadcast("msg", message)
+    await until(lambda: box.states()[-1:] == ["talking"] and box.sound)
+    box.tap()
+    await until(lambda: box.states()[-1] == "idle")
+    assert {"t": "hush"} in box.told
+    sound = box.sound
+    await asyncio.sleep(0.3)
+    assert box.sound == sound
+
+
+async def test_only_devices_may_connect_and_only_while_allowed(desk):
+    buddy, port, box = desk
+    for headers in (None, {}, {"Authorization": "Bearer bob_wrong"}):
+        assert (await request(port, "GET", "/api/v1/box", headers=headers))[0] == 401
+    await request(port, "POST", "/account/keys/delete", {"id": 1})
+    await until(lambda: box.closed)
+    await until(lambda: not buddy.hub.web._clients)
+
+
+async def test_nonsense_from_a_box_is_survived(desk):
+    _, port, box = desk
+    for data in (b"", b"[]", b"3", b"{", b'{"t":5}', b"\xff\xfe"):
+        box.send(data, 1)
+    box.send(b"odd", 2)
+    box.send(b"hi", 9)
+    box.tap()
+    await until(lambda: "listening" in box.states())
+
+
+def test_the_recorded_scenes_match_show_js():
+    here = Path(module.__file__).parent
+    index = json.loads((here / "show/index.json").read_text())
+    assert index["made_from"] == hashlib.sha256((here / "show.js").read_bytes()).hexdigest(), "run: node box/tools/make_show.js"
+    assert all((here / f"show/{name}.bin").read_bytes()[0] == 1 for name in index["idle"] + index["actions"])
+
+
+def test_speech_keeps_its_pitch_at_the_boxs_rate():
+    out = io.BytesIO()
+    with wave.open(out, "wb") as f:
+        f.setparams((1, 2, 22050, 0, "NONE", ""))
+        f.writeframes((np.sin(2 * np.pi * 440 * np.arange(22050) / 22050) * 10000).astype("<i2").tobytes())
+    got = np.frombuffer(module._samples(out.getvalue()), "<i2").astype(float)
+    assert len(got) == 16000 and abs(np.abs(np.fft.rfft(got)).argmax() - 440) <= 1 and 9000 < got[4000:8000].max() < 11000
+
+
+async def test_an_alarm_rings_until_it_is_stopped(desk, monkeypatch):
+    buddy, port, box = desk
+    monkeypatch.setattr(module, "_EVERY", 0.2)
+    chime = len(module._chime())
+
+    def due(text="timer"):
+        buddy.store.add_reminder(text, 1)
+        buddy.ring(datetime.now())
+
+    async def rings(times=3):
+        start = box.sound
+        await until(lambda: box.sound > start + times * chime)
+
+    async def silent():
+        await until(lambda: not buddy.ringing and box.states()[-1] == "idle")
+        await asyncio.sleep(0.5)  # longer than the pause before ringing starts again
+        sound = box.sound
+        await asyncio.sleep(0.5)
+        assert box.sound == sound and box.states()[-1] == "idle"
+
+    due()
+    await rings()
+    buddy._linger_until = 0
+    buddy.rest(datetime.now())
+    assert buddy.face == {"face": "excited", "caption": "Time's up!"}
+    box.tap()
+    await silent()
+
+    heard = []
+    monkeypatch.setattr(buddy.hub.wake, "feed", lambda data: [heard.pop()] if heard else [], raising=False)
+    due("walk the dog")
+    await until(lambda: box.states()[-1] == "talking")
+    heard.append("stop")  # boB's own voice, saying what it's about
+    box.send(QUIET)
+    await rings()
+    await asyncio.sleep(1)
+    heard.append("stop")
+    box.send(QUIET)
+    await silent()
+
+    due()
+    await rings()
+    heard.append("hey")  # misheard, or nothing followed: it goes on ringing
+    box.send(QUIET)
+    await until(lambda: box.states()[-1] == "listening")
+    box.tap()
+    await rings()
+    monkeypatch.setattr(buddy.hub.ears, "hear", lambda samples: ("Hey Bob, turn it off please.", True), raising=False)
+    heard.append("hey")
+    box.send(QUIET)
+    await until(lambda: box.states()[-1] == "listening")
+    await speak(box)
+    await silent()
+
+    due()
+    await rings()
+    assert (await request(port, "POST", "/quiet", {}))[0] == 200  # from a page
+    await silent()
+
+
+async def test_a_box_that_connects_late_rings_too(desk):
+    buddy, port, _ = desk
+    buddy.store.add_reminder("tea", 1)
+    buddy.ring(datetime.now())
+    late = await dial(port, await make_key(port))
+    await until(lambda: late.sound)
+    late.task.cancel()
+    late.writer.close()
+
+
+async def test_only_the_loudest_box_answers(desk, monkeypatch):
+    buddy, port, near = desk
+    far, page = await dial(port, await make_key(port)), buddy.hub.floor
+    heard = lambda size: (np.sin(np.arange(1280) / 5) * size).astype("<i2").tobytes()
+    monkeypatch.setattr(buddy.hub.wake, "feed", lambda data: ["hey"] if len(data) == 2560 and max(np.frombuffer(data, "<i2")) > 1000 else [], raising=False)
+    await until(lambda: page.microphones == 2)
+    for box in (near, far):
+        box.send(QUIET)
+    far.send(heard(3000))  # noticed first, but quieter
+    await asyncio.sleep(0.1)
+    near.send(heard(9000))
+    asking = asyncio.create_task(page.claim("a page", False, 9))
+    await until(lambda: near.states() == ["listening"])
+    assert not await asking
+    await asyncio.sleep(0.2)
+    far.send(heard(3000))  # a late report of the same words
+    monkeypatch.setattr(buddy.hub.wake, "feed", lambda data: [], raising=False)
+    await speak(near)
+    await until(lambda: near.states()[-2:] == ["talking", "idle"])
+    assert far.states() == [] and far.sound == 0
+    assert [m["text"] for m in buddy.store.messages(9)] == ["Hello there.", "you said Hello there."]
+
+    # Both ring, and both wait while one of them listens.
+    monkeypatch.setattr(module, "_EVERY", 0.2)
+    buddy.store.add_reminder("timer", 1)
+    buddy.ring(datetime.now())
+    await until(lambda: near.sound > 90000 and far.sound > 90000)
+    near.tap()
+    await until(lambda: near.states()[-1] == far.states()[-1] == "idle" and not buddy.ringing)
+    far.task.cancel()
+    far.writer.close()
+    await until(lambda: page.microphones == 1 and len(buddy.hub.boxes) == 1)
+    assert await page.claim("anyone", True, 0)  # alone, there's nobody to wait for
+
+
+async def test_other_boxes_stop_ringing_while_one_listens(desk, monkeypatch):
+    buddy, port, near = desk
+    far = await dial(port, await make_key(port))
+    monkeypatch.setattr(module, "_EVERY", 0.2)
+    heard = []
+    monkeypatch.setattr(buddy.hub.wake, "feed", lambda data: [heard.pop()] if heard else [], raising=False)
+    buddy.store.add_reminder("timer", 1)
+    buddy.ring(datetime.now())
+    chime = len(module._chime())
+    await until(lambda: near.sound > 3 * chime and far.sound > 3 * chime)
+    heard.append("hey")  # only the near one heard it
+    near.send(LOUD)
+    await until(lambda: near.states()[-1] == "listening")
+    await until(lambda: far.states()[-1] == "idle")
+    sound = far.sound
+    await asyncio.sleep(0.6)
+    assert far.sound == sound and buddy.ringing
+    near.tap()  # nothing said: both go on ringing
+    await until(lambda: far.sound > sound and near.states()[-1] == "talking")
+    far.task.cancel()
+    far.writer.close()
+
+
+async def test_he_listens_for_the_answer_to_his_own_question(desk, monkeypatch):
+    buddy, port, box = desk
+    replies = ["Goodnight.", "And then?", "What about? \U0001f60a"]
+    monkeypatch.setattr(buddy.brain, "answer", lambda message, now: {"reply": replies.pop(), "thought": "", "face": "curious"})
+    box.tap()
+    await until(lambda: box.states() == ["listening"])
+    await speak(box)
+
+    async def answer(times):
+        # The microphone never stops, so keep sending while he thinks and talks.
+        for _ in range(200):
+            if box.states().count("listening") == times:
+                break
+            box.send(QUIET)
+            await asyncio.sleep(0.04)
+        assert box.states()[-1] == "listening"
+        await speak(box)
+
+    sound = box.sound
+    await answer(2)
+    await answer(3)
+    for _ in range(60):  # that wasn't a question, so he's done
+        box.send(QUIET)
+        await asyncio.sleep(0.04)
+    assert box.states()[-1] == "idle" and box.states().count("listening") == 3 and replies == []
+    assert [m["who"] for m in buddy.store.messages(9)] == ["me", "buddy"] * 3
+    assert box.sound - sound <= 3 * 16000 + 100  # three replies, and no dings in between
+
+    replies.append("Still there?")
+    monkeypatch.setattr(buddy.hub.ears, "hear", lambda samples: ("Never mind.", True), raising=False)
+    buddy.brain.dropped = False
+    box.tap()
+    await until(lambda: box.states()[-1] == "listening")
+    await speak(box)
+    await until(lambda: buddy.brain.dropped and box.states()[-1] == "idle")
+    assert replies == ["Still there?"]

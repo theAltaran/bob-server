@@ -22,7 +22,7 @@ log = logging.getLogger("buddy.accounts")
 
 #: What an admin can switch on per person. To add one: put it here, then check `who.can("its name")` where it matters.
 #: Admins can do everything here.
-PERMISSIONS = {"home": "Control Home Assistant", "devices": "Connect their own devices"}
+PERMISSIONS = {"home": "Use Home Assistant", "devices": "Connect their own devices"}
 #: The ones that make sense for a device key.
 KEY_PERMISSIONS = {k: v for k, v in PERMISSIONS.items() if k != "devices"}
 

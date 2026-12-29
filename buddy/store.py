@@ -6,6 +6,7 @@ import sqlite3
 import threading
 import time
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY, who TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL);
@@ -13,7 +14,10 @@ CREATE TABLE IF NOT EXISTS thoughts (id INTEGER PRIMARY KEY, text TEXT NOT NULL,
 CREATE TABLE IF NOT EXISTS facts (id INTEGER PRIMARY KEY, text TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS reminders (id INTEGER PRIMARY KEY, text TEXT NOT NULL, due INTEGER NOT NULL, repeat TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS items (id INTEGER PRIMARY KEY, list TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS homes (user INTEGER PRIMARY KEY, url TEXT NOT NULL, token TEXT NOT NULL, protect TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS settings (user INTEGER NOT NULL, name TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (user, name));
 """
+DEFAULT_ZONE = "America/New_York"  # until someone's browser, or their settings, say otherwise
 _TABLES = ("messages", "thoughts", "facts", "reminders", "items")
 #: Facts where a new value replaces the old one instead of sitting beside it.
 _SINGLE = [re.compile(p, re.I) for p in (r"\bname is\b", r"\bbirthday is\b", r"\blives in\b", r"\bworks (as|at|for)\b",
@@ -63,7 +67,7 @@ class Store:
 
     def forget_user(self, user: int) -> None:
         with self._lock, self._db:
-            for t in (*_TABLES, "sessions", "keys"):
+            for t in (*_TABLES, "homes", "settings", "sessions", "keys"):
                 self._db.execute(f"DELETE FROM {t} WHERE user = ?", (user,))
             self._db.execute("DELETE FROM users WHERE id = ?", (user,))
 
@@ -134,6 +138,33 @@ class Store:
             return False
         self._write("INSERT INTO items (list, text, at, user) VALUES (?, ?, ?, ?)", list_name, text, int(time.time()), self.user)
         return True
+
+    # how they like boB
+    def setting(self, name: str) -> str:
+        return next((r["value"] for r in self._all("SELECT value FROM settings WHERE user = ? AND name = ?", self.user, name)), "")
+
+    def set_setting(self, name: str, value: str) -> None:
+        self._write("INSERT OR REPLACE INTO settings (user, name, value) VALUES (?, ?, ?)", self.user, name, value)
+
+    def zone(self) -> ZoneInfo:
+        try:
+            return ZoneInfo(self.setting("timezone") or DEFAULT_ZONE)
+        except (ValueError, OSError, ZoneInfoNotFoundError):
+            return ZoneInfo(DEFAULT_ZONE)
+
+    # Home Assistant
+    def home(self) -> dict | None:
+        """{"url", "token", "protect"}, or None if this person hasn't connected one. The token never goes to a browser."""
+        return next(iter(self._all("SELECT url, token, protect FROM homes WHERE user = ? AND url != ''", self.user)), None)
+
+    def set_home(self, url: str, token: str, protect: str) -> None:
+        """Empty strings disconnect it. The row stays, so `offer_home` doesn't bring an old one back."""
+        self._write("INSERT OR REPLACE INTO homes (user, url, token, protect) VALUES (?, ?, ?, ?)", self.user, url, token, protect)
+
+    def offer_home(self, url: str, token: str, protect: str) -> bool:
+        """The same, but only for someone who has never had one."""
+        return self._write("INSERT OR IGNORE INTO homes (user, url, token, protect) VALUES (?, ?, ?, ?)",
+                           self.user, url, token, protect).rowcount > 0
 
     def delete(self, table: str, row_id: int) -> bool:
         if table not in ("facts", "reminders", "items"):

@@ -1,0 +1,411 @@
+"""The desk box: a small screen with a microphone and speaker, connected by one WebSocket.
+
+The box only sends sound and taps, plays sound and draws. Everything else happens here, so changing how boB
+behaves on it doesn't mean reloading the box. Its program is in box/, and box/README.md lists the messages.
+"""
+
+import asyncio
+import io
+import json
+import logging
+import random
+import re
+import time
+import wave
+from collections import deque
+from collections.abc import Awaitable, Callable
+from pathlib import Path
+
+from buddy.ears import RATE
+
+log = logging.getLogger("buddy.box")
+
+_SHOW = Path(__file__).with_name("show")
+_TEXT, _BINARY, _CLOSE, _PING, _PONG = 1, 2, 8, 9, 10
+_PIECE = 0.08  # seconds of sound per microphone message
+_BEFORE = 20  # pieces kept from before "Hey Bob" was noticed, so nothing said straight after it is lost
+_RECENT = 13  # pieces to judge whether someone is talking
+_FOLLOWS = 8  # answers in a row without "Hey Bob", or a television could keep boB talking all night
+_EVERY = 3  # seconds from one alarm chime to the next
+_AHEAD = 1.5  # seconds of speech to have waiting on the box: enough for a Wi-Fi hiccup
+_MIC_GAIN = 7  # steps of 6 dB, 0 to 7. This microphone is quiet: speech across a desk measured 0.002 at 4
+_NAME = re.compile(r"^\W*(?:(?:hey|hay|hi|okay|a)\W+)?(?:bob|bobby|bobbie|bub|baub)\b[\s,.!?]*", re.I)
+_ASKING = re.compile(r"\?[^\w.!]*$")  # ends with a question
+_NOTHING = re.compile(r"^\W*(stop|cancel|never ?mind|forget it|nothing)\W*$", re.I)
+
+
+class Box:
+    def __init__(self, hub, who, send: Callable[[int, bytes], Awaitable[None]]) -> None:
+        self._hub, self._who, self._send = hub, who, send
+        self._listener = hub.wake.listener() if hub.wake and hub.ears else None
+        self._before: deque[bytes] = deque(maxlen=_BEFORE)
+        self._take: dict | None = None  # what is being said to boB right now
+        self._state = "idle"  # idle, listening, working or talking
+        self._claiming: asyncio.Task | None = None  # heard "Hey Bob", and finding out whether another box is nearer
+        self._job: asyncio.Task | None = None  # working out what was said, or talking
+        self._talks: asyncio.Queue[tuple[int, bool]] = asyncio.Queue()
+        self._mood, self._busy = "content", False
+        self._alarm = ""  # which part of an alarm is sounding: "words", "bell" or neither
+        self._bell_since = 0.0
+        self._scene_until = 0.0
+        self._next_show = time.monotonic() + 8
+        self._shows: list[str] = []
+        self._question = 0  # the message to listen for an answer to, once it's been said
+        self._follows = 0
+        self._heard = 0.0  # when the microphone last sent something: it doesn't while it's off
+
+    async def run(self, receive: Callable[[], Awaitable[tuple[int, bytes]]], updates: asyncio.Queue) -> None:
+        log.info("%s's %s connected", self._who.name, self._who.device)
+        await self._tell("hello", name=self._who.name, gain=_MIC_GAIN, mic=self._hub.ears is not None)
+        snapshot = self._hub.snapshot(self._who)
+        await self._update("face", snapshot["face"])
+        self._ringing = bool(snapshot["ringing"])
+        self._hub.boxes.add(self)
+        self._hub.floor.microphones += self._listener is not None
+        jobs = [asyncio.create_task(job) for job in (self._read(receive), self._watch(updates), self._idle(), self._speaker())]
+        try:
+            done, _ = await asyncio.wait(jobs, return_when=asyncio.FIRST_COMPLETED)
+            for job in done:
+                job.result()
+        finally:
+            self._hub.boxes.discard(self)
+            self._hub.floor.microphones -= self._listener is not None
+            for job in (*jobs, *filter(None, (self._job, self._claiming))):
+                job.cancel()
+            await asyncio.gather(*jobs, return_exceptions=True)
+            log.info("%s's %s disconnected", self._who.name, self._who.device)
+
+    async def _tell(self, kind: str, **data) -> None:
+        await self._send(_TEXT, json.dumps({"t": kind, **data}, ensure_ascii=False).encode())
+
+    async def _set(self, state: str, note: str = "") -> None:
+        self._state = state
+        await self._tell("state", state=state, note=note)
+
+    # --- from the box ---
+
+    async def _read(self, receive) -> None:
+        while True:
+            async with asyncio.timeout(30):  # it pings when it has nothing else to send
+                kind, data = await receive()
+            if kind == _CLOSE:
+                return
+            if kind == _PING:
+                await self._send(_PONG, data)
+            elif kind == _BINARY and len(data) % 2 == 0 and data:
+                await self._sound(data)
+            elif kind == _TEXT:
+                await self._told(data)
+
+    async def _told(self, data: bytes) -> None:
+        try:
+            told = json.loads(data)
+            what = told.get("t")
+        except (ValueError, AttributeError):
+            return
+        if what == "hello":
+            log.info("box revision %s, last started because: %s", str(told.get("version"))[:20], str(told.get("why"))[:60])
+        if what == "tap":
+            if self._state == "talking" and self._alarm:
+                self._hub.buddy(self._who.user).quiet()
+            if self._state == "talking":
+                await self._hush()
+            elif self._state == "listening":
+                await self._finish()
+            elif self._state == "idle":
+                await self._listen([])
+        elif what == "muted" and self._state == "listening":
+            self._take = None
+            await self._set("idle")
+
+    async def _sound(self, data: bytes) -> None:
+        if self._hub.ears is None:
+            return
+        self._before.append(data)
+        self._heard = time.monotonic()
+        if self._listener:
+            for word in await asyncio.to_thread(self._listener.feed, data):
+                if word == "stop" and self._state == "talking":
+                    if self._alarm == "words":
+                        continue  # likely boB himself: reading out "walk the dog" sounds like it
+                    if self._alarm:
+                        if time.monotonic() - self._bell_since < 1:
+                            continue  # the end of those words
+                        self._hub.buddy(self._who.user).quiet()
+                    await self._hush()
+                elif word == "hey" and self._state in ("idle", "talking"):
+                    if self._claiming is None or self._claiming.done():
+                        self._claiming = _quietly(self._claim())
+        take, now = self._take, time.monotonic()
+        if take is None:
+            return
+        take["pieces"].append(data)
+        take["loudest"] = max(take["loudest"], _loudness(data))
+        talking = await asyncio.to_thread(self._hub.ears.speaking, b"".join(list(self._before)[-_RECENT:]))
+        if self._take is not take:
+            return
+        if now - take["start"] > (0.15 if take["follow"] else 0.5) and talking:  # after the ding
+            take["spoke"], take["last"] = True, now
+        if now - (take["last"] if take["spoke"] else take["start"]) > (1.2 if take["spoke"] else 6) or now - take["start"] > 30:
+            await self._finish()
+
+    # --- hearing you out ---
+
+    async def _claim(self) -> None:
+        noticed = time.monotonic()
+        mine = await self._hub.floor.claim(self, True, _voice_loudness(self._before)) and not self._others("listening")
+        if mine and self._state in ("idle", "talking"):
+            await self._listen(list(self._before), noticed)
+        elif not mine:
+            log.info("%s left it to another", self._who.device)
+            if self._state == "talking":
+                await self._hush()  # you're talking to one of us, so the rest keep quiet
+
+    def _others(self, *states: str) -> bool:
+        """Whether another of this person's boxes is doing one of these."""
+        return any(b is not self and b._who.user == self._who.user and b._state in states for b in self._hub.boxes)
+
+    async def _listen(self, before: list[bytes], since: float | None = None, follow: bool = False) -> None:
+        if self._state == "talking":
+            await self._hush()
+        if self._hub.ears is None:
+            return
+        self._take = {"pieces": before, "start": since or time.monotonic(), "last": 0.0, "spoke": False, "loudest": 0.0, "follow": follow}
+        self._follows = self._follows + 1 if follow else 0
+        await self._end_scene()
+        await self._set("listening")
+        if not follow:  # after a question people answer at once, and it would be in the way
+            await self._send(_BINARY, b"A" + _ding())
+
+    async def _finish(self) -> None:
+        take, self._take = self._take, None
+        if take is None:
+            return await self._set("idle")
+        log.info("%s listened for %.1f seconds, %s, loudest %.4f", self._who.device, time.monotonic() - take["start"],
+                 "someone spoke" if take["spoke"] else "nobody spoke", take["loudest"])
+        if not take["spoke"]:
+            return await self._set("idle", "" if take["follow"] else "I didn't hear anything")
+        await self._set("working")
+        self._job = _quietly(self._answer(b"".join(take["pieces"])[-60 * RATE * 2:]))
+
+    async def _answer(self, samples: bytes) -> None:
+        note = ""
+        try:
+            heard = await self._hub.listen(samples)
+            text, clear = heard or ("", False)
+            text = _NAME.sub("", text).strip()
+            if not text:
+                note = "I heard something, but no words"
+            elif self._hub.buddy(self._who.user).quiets(text):
+                self._hub.buddy(self._who.user).quiet()
+            elif _NOTHING.match(text):
+                self._hub.buddy(self._who.user).brain.drop()
+            else:
+                answer = self._hub.receive(self._who, text[0].upper() + text[1:2000], not clear)
+                if answer is None:
+                    note = "Slow down a little!"
+                else:
+                    got = await answer
+                    if self._hub.voice:
+                        self._question = got["id"] if _ASKING.search(got["reply"]) else 0
+                        self._talks.put_nowait((got["id"], False))
+                    else:
+                        note = got["reply"]
+        except OSError:
+            raise
+        except Exception:
+            log.exception("could not answer the box")
+            note = "Something went wrong"
+        await self._set("idle", note)
+
+    # --- talking ---
+
+    async def _speaker(self) -> None:
+        while True:
+            try:
+                message, alarm = await asyncio.wait_for(self._talks.get(), 0.3)
+            except TimeoutError:
+                if self._ringing and self._state == "idle" and not self._others("listening", "working"):
+                    self._job = _quietly(self._ring())
+                    await asyncio.wait([self._job])
+                continue
+            while self._state in ("listening", "working"):
+                await asyncio.sleep(0.1)
+            self._job = _quietly(self._talk(message, alarm))
+            await asyncio.wait([self._job])
+
+    async def _talk(self, message: int, alarm: bool) -> None:
+        """Say a message, a sentence at a time, never getting far ahead of the speaker."""
+        self._alarm = "words" if alarm else ""
+        await self._set("talking")
+        until = time.monotonic()
+
+        async def play(sound: bytes) -> None:
+            nonlocal until
+            for at in range(0, len(sound), 2560):
+                piece = sound[at:at + 2560]
+                until = max(until, time.monotonic()) + len(piece) / 2 / RATE
+                await self._send(_BINARY, b"A" + piece)
+                await asyncio.sleep(max(0, until - time.monotonic() - _AHEAD))
+
+        try:
+            if alarm:
+                await play(_chime())
+            n, parts = 0, 1
+            while n < parts:
+                got = await self._hub.speak(self._who, message, n)
+                if got is None:
+                    break
+                await play(await asyncio.to_thread(_samples, got[0]))
+                parts, n = got[1], n + 1
+            await asyncio.sleep(max(0, until - time.monotonic() + 0.3))
+        except OSError:
+            raise
+        except Exception:
+            log.exception("could not talk")
+        await self._set("idle")
+        if (message == self._question and self._follows < _FOLLOWS and time.monotonic() - self._heard < 1
+                and self._talks.empty() and not self._others("listening")):
+            self._before.clear()  # boB's own voice
+            await self._listen([], follow=True)
+
+    async def _ring(self) -> None:
+        """Until someone stops it. The gaps leave room to be told to."""
+        self._alarm, self._bell_since = "bell", time.monotonic()
+        await self._set("talking")
+        chime = _chime()
+        while self._ringing:
+            for at in range(0, len(chime), 2560):
+                await self._send(_BINARY, b"A" + chime[at:at + 2560])
+            await asyncio.sleep(_EVERY)
+            if not self._talks.empty() or self._others("listening", "working"):
+                break  # something to say or someone to hear, then back to this
+        await self._set("idle")
+
+    async def _hush(self) -> None:
+        if self._job:
+            self._job.cancel()
+        while not self._talks.empty():
+            self._talks.get_nowait()
+        await self._tell("hush")
+        await self._set("idle")
+
+    # --- what boB is up to ---
+
+    async def _watch(self, updates: asyncio.Queue) -> None:
+        checked = time.monotonic()
+        while True:
+            try:
+                event, data = await asyncio.wait_for(updates.get(), 10)
+            except TimeoutError:
+                event = data = None
+                await self._send(_PING, b"")
+            if event == "account" or time.monotonic() - checked > 15:
+                checked = time.monotonic()
+                if self._hub.accounts.fresh(self._who) is None:
+                    return await self._send(_CLOSE, b"")  # its key was removed
+            if event:
+                await self._update(event, data)
+
+    async def _update(self, event: str, data) -> None:
+        if event == "face":
+            self._mood = data["face"]
+            await self._tell("face", face=data["face"], caption=data["caption"])
+        elif event == "scene":
+            await self._play(data)
+        elif event == "busy":
+            if data and not self._busy:
+                await self._play("wheel")  # a figure runs while boB thinks
+            elif self._busy and not data:
+                await self._tell("end", scene="wheel")
+            self._busy = data
+        elif event == "ringing":
+            self._ringing = bool(data)
+            if not data and self._alarm and self._state == "talking":
+                await self._hush()  # stopped from somewhere else
+        elif event == "msg" and data["who"] == "alarm":
+            self._talks.put_nowait((data["id"], True))
+
+    async def _play(self, name: str) -> None:
+        path = _SHOW / f"{name}.bin"
+        if self._state == "listening" or not re.fullmatch(r"\w+", name) or not path.is_file():
+            return
+        data = path.read_bytes()
+        self._scene_until = time.monotonic() + (0 if name == "wheel" else 15)
+        await self._tell("scene", scene=name, size=len(data))
+        for at in range(0, len(data), 4096):
+            await self._send(_BINARY, b"S" + data[at:at + 4096])
+
+    async def _end_scene(self) -> None:
+        self._scene_until = 0.0
+        await self._tell("end")
+
+    async def _idle(self) -> None:
+        """When boB is content and nobody needs it, stick figures put on a show."""
+        names = json.loads((_SHOW / "index.json").read_text())["idle"]
+        while True:
+            await asyncio.sleep(0.5)
+            now = time.monotonic()
+            if self._state != "idle" or self._busy or self._mood != "content" or now < self._scene_until:
+                self._next_show = max(self._next_show, now + 6)
+            elif now > self._next_show:
+                if not self._shows:
+                    self._shows = random.sample(names, len(names))  # every scene once before any repeats
+                self._next_show = now + 6 + random.random() * 10
+                await self._play(self._shows.pop())
+
+
+def _quietly(work) -> asyncio.Task:
+    """Run something on the side. If the box disconnects midway, the reading loop notices and ends everything."""
+    task = asyncio.create_task(work)
+    task.add_done_callback(lambda t: t.cancelled() or t.exception())
+    return task
+
+
+# --- sound ---
+
+def _loudness(data: bytes) -> float:
+    import numpy as np
+
+    sound = np.frombuffer(data, "<i2").astype("float32") / 32768
+    return float(np.sqrt(np.mean((sound - sound.mean()) ** 2)))
+
+
+def _voice_loudness(pieces) -> float:
+    """How loud the loudest moment was, without the room's steady noise."""
+    levels = [_loudness(p) for p in pieces if p]
+    return max(0.0, max(levels) ** 2 - min(levels) ** 2) ** 0.5 if levels else 0.0
+
+
+def _samples(wav: bytes) -> bytes:
+    """A WAV as the box plays it: 16 kHz, 16-bit, mono."""
+    import numpy as np
+
+    with wave.open(io.BytesIO(wav)) as f:
+        rate, sound = f.getframerate(), np.frombuffer(f.readframes(f.getnframes()), "<i2").astype("float32")
+    if rate == RATE or not len(sound):
+        return sound.astype("<i2").tobytes()
+    size = round(len(sound) * RATE / rate)
+    padded = np.concatenate([sound, np.zeros(rate // 10, "float32")])  # or the end would leak into the start
+    whole = round(len(padded) * RATE / rate)
+    waves = np.fft.rfft(padded)[: whole // 2 + 1]
+    out = np.fft.irfft(np.pad(waves, (0, whole // 2 + 1 - len(waves))), whole) * whole / len(padded)
+    return np.clip(out[:size], -32768, 32767).astype("<i2").tobytes()
+
+
+def _tones(notes: list[tuple[float, float]], loud: float) -> bytes:
+    import numpy as np
+
+    out = []
+    for hz, secs in notes:
+        t = np.arange(int(secs * RATE)) / RATE
+        out.append(np.sin(2 * np.pi * hz * t) * np.minimum(t / 0.01, 1) * np.exp(-t / secs * 3) * loud)
+    return (np.concatenate(out) * 32767).astype("<i2").tobytes()
+
+
+def _ding() -> bytes:
+    return _tones([(660, 0.07), (990, 0.14)], 0.2)
+
+
+def _chime() -> bytes:
+    return _tones([(880, 0.22), (1175, 0.22)] * 2 + [(1, 0.3)], 0.35)

@@ -1,9 +1,9 @@
 # bob-server
 
 boB as a web page on a home server: chat, memory, reminders and lists. Python, using a local Ollama model, with a built-in
-voice (Piper, on the processor). `BUDDY_VOICE` in `.env` picks the voice, or `off`.
+voice (Piper, on the processor). Each person picks a voice, a personality and their time zone in Settings.
 It listens with Whisper, also on the processor. The microphone needs an https:// address.
-`wake/` holds the "Hey Bob" and "stop" models; `BUDDY_WAKE=off` switches them off.
+`wake/` holds the "Hey Bob" and "stop" models.
 
 The code and settings (`.env`) are in this folder. The memory, `buddy.db`, is in `DATA_DIR`:
 `/data/dockerData/bob-server`.
@@ -15,8 +15,13 @@ The code and settings (`.env`) are in this folder. The memory, `buddy.db`, is in
 **Moving it:** run `docker compose down`, copy this folder (including the hidden `.env`) and the `DATA_DIR`
 folder to a machine with Docker, set `DATA_DIR` to its new place, and start it. The data must be owned by user 1000. If Ollama moves too, update `OLLAMA_URL`.
 
-For Home Assistant, put a non-admin user's long-lived token in `HA_TOKEN` in `.env`, and expose devices under
-Settings > Voice assistants > Expose.
+**Home Assistant.** Each person connects their own under Settings > Home Assistant, if an admin lets them use it: its address, and
+preferably a non-admin user's long-lived token. In Home Assistant, expose devices under Settings > Voice assistants > Expose.
+The token is stored unencrypted in the memory file in `DATA_DIR`, and is never shown again or sent to a browser.
+
+**Personalities** are in `buddy/personality.py`: add a line there for a new one. **Voices** are [Piper](https://huggingface.co/rhasspy/piper-voices)
+models: add one to the `Dockerfile`, and its name to `LABELS` in `buddy/voice.py`. Alba is CC BY 4.0, Cori is CC BY 4.0 and the Northern
+English man is CC BY-SA 4.0; check a voice's `MODEL_CARD` before adding it.
 
 Behind a reverse proxy, list your domains in `BUDDY_DOMAINS` in `.env`.
 
@@ -39,13 +44,17 @@ you in chat, but can't open settings, and can't use Home Assistant unless you ti
 | `GET me` | whose key this is, what it may do, and whether voice, ears and wake word are on |
 | `POST ask` `{"text", "unsure"}` | waits for the answer: `{"id", "ok", "reply", "face", "thought", "scene"}` |
 | `POST send` `{"text", "unsure"}` | the same without waiting; the answer arrives in `events` |
-| `GET events` | live updates (Server-Sent Events): `hello`, `msg`, `busy`, `face`, `scene` |
+| `GET events` | live updates (Server-Sent Events): `hello`, `msg`, `busy`, `face`, `scene`, `ringing` (what the alarm is about, or "" once stopped) |
+| `POST quiet` `{}` | stop a ringing alarm, or never mind what boB just asked |
 | `POST listen` | 16 kHz 16-bit mono samples, as `application/octet-stream`; returns `{"text", "unsure"}` |
 | `GET voice/ID/N` | sentence N (from 0) of message ID as a WAV; the `X-Parts` header says how many there are |
 | `GET wake` | WebSocket: send samples as binary, get `hey` and `stop` |
+| `GET box` | WebSocket: everything the desk box needs, see `box/README.md` |
 
 **Tests:**
 
-    docker run --rm -v "$PWD":/src:ro -w /src python:3.13-slim sh -c "pip install -q pytest pytest-asyncio && python -m pytest -q -p no:cacheprovider"
+    docker run --rm -v "$PWD":/src:ro -w /src python:3.13-slim sh -c "pip install -q pytest pytest-asyncio numpy && python -m pytest -q -p no:cacheprovider"
 
-The idle stick figure scenes are in `buddy/show.js`.
+The idle stick figure scenes are in `buddy/show.js`. After changing them, run `node box/tools/make_show.js`.
+
+**The desk box** (an ESP32-S3 with a screen, microphone and speaker): see `box/README.md`.

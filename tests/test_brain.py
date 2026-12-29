@@ -131,3 +131,48 @@ def test_scenes_for_memory_lists_and_reminders(tmp_path):
     assert do("cancel eat", intent="cancel_reminder", subject="eat") == "toss"
     show = (Path(__file__).parent.parent / "buddy" / "show.js").read_text()
     assert all(f"    {name}:" in show for name in [*filter(None, seen), "lighton", "lightoff", "lever", "search", "alarm"])
+
+
+def test_a_request_with_a_gap_is_completed_by_the_answer(ask):
+    due = lambda: [(r["text"], datetime.fromtimestamp(r["due"]).strftime("%d %H:%M")) for r in ask.store.reminders()]
+    clear = lambda: [ask.store.delete("reminders", r["id"]) for r in ask.store.reminders()]
+    for text in ("Make a reminder.", "Can you set a reminder for me?", "I need to set a reminder", "remind me", "Remind me about something, please"):
+        assert "What should I remind you about" in ask(text), text
+        assert "“call mom” at 5:00 PM" in ask("To call mom at 5pm.", subject="call mom"), text
+        clear()
+    ask("Make a reminder")
+    assert "When" in ask("Do the dishes", subject="do the dishes")
+    assert "Do the dishes" in ask("Five minutes.")
+    assert due() == [("Do the dishes", "28 14:35")]
+    clear()
+    assert "What" in ask("Set a reminder for 5pm")
+    ask("Call mom", subject="call mom")
+    assert due() == [("Call mom", "28 17:00")]
+    clear()
+    ask("Make a reminder")
+    assert "And what" in ask("At 6pm")
+    ask("the dentist")
+    assert due() == [("the dentist", "28 18:00")]
+    clear()
+    ask("Make a reminder")
+    ask("The dentist tomorrow at 3pm")
+    assert due() == [("The dentist", "29 15:00")]
+    clear()
+    assert "how long" in ask("Set a timer")
+    assert "Timer set" in ask("ten minutes")
+    assert due() == [("timer", "28 14:40")]
+    clear()
+    assert "What should I add to your shopping list" in ask("Add something to my shopping list")
+    ask("Milk and eggs.", items=["milk", "eggs"], list="shopping")
+    assert [i["text"] for i in ask.store.items()] == ["milk", "eggs"]
+
+
+def test_an_unanswered_question_is_let_go(ask):
+    ask("Make a reminder")
+    assert ask("never mind") == "Okay, never mind."
+    assert ask("call mom at 5pm", talk("hm")) == "hm"
+    ask("Make a reminder")
+    assert ask("what time is it?", talk("late")) == "late"
+    assert ask("call mom at 5pm", talk("hm")) == "hm"
+    assert ask.store.reminders() == []
+    assert "“tea” at 6:00 PM" in ask("remind me about tea at 6pm", intent="add_reminder", subject="tea")  # nothing missing

@@ -7,6 +7,7 @@ import json
 import logging
 import re
 import urllib.error
+import urllib.parse
 import urllib.request
 
 log = logging.getLogger("buddy.home")
@@ -87,6 +88,45 @@ def needs_asking(request: str, unsure: bool) -> bool:
     return unsure or _BIG.search(request) is not None
 
 
+class _NoRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None  # following one could hand the token to another server
+
+
+_opener = urllib.request.build_opener(_NoRedirects)
+_MAX_ANSWER = 2_000_000
+
+
+def tidy_address(text: str) -> str | None:
+    """"192.168.1.5" or a link copied from the browser as "http://192.168.1.5:8123", or None if it isn't an address."""
+    text = text.strip()
+    guessed = "://" not in text
+    try:
+        parts = urllib.parse.urlsplit("http://" + text if guessed else text)
+        host, port = parts.hostname or "", parts.port
+    except ValueError:
+        return None
+    if parts.scheme not in ("http", "https") or "@" in parts.netloc or not re.fullmatch(r"[a-z0-9._-]+|[0-9a-f:.]+", host):
+        return None
+    scheme = parts.scheme
+    if guessed and port is None:
+        if re.search(r"\.[a-z][a-z0-9-]*$", host) and not host.endswith((".local", ".lan", ".home.arpa")):
+            scheme = "https"
+        else:
+            port = 8123
+    return f"{scheme}://" + (f"[{host}]" if ":" in host else host) + (f":{port}" if port else "")
+
+
+def connected(store) -> "Home | None":
+    """The Home Assistant this person has set up."""
+    got = store.home()
+    return Home(got["url"], got["token"], protect=protected(got["protect"])) if got else None
+
+
+def protected(text: str) -> tuple[str, ...]:
+    return tuple(p.strip() for p in text.split(",") if p.strip())
+
+
 class Home:
     def __init__(self, url: str, token: str, timeout: float = 12, protect: tuple[str, ...] = ()) -> None:
         self.protect = protect  # devices only touched when named
@@ -95,18 +135,23 @@ class Home:
     def _call(self, path: str, data: dict | None = None):
         request = urllib.request.Request(self._url + path, None if data is None else json.dumps(data).encode(),
                                          {"Authorization": "Bearer " + self._token, "Content-Type": "application/json"})
-        with urllib.request.urlopen(request, timeout=self._timeout) as response:
-            return json.load(response)
+        with _opener.open(request, timeout=self._timeout) as response:
+            return json.loads(response.read(_MAX_ANSWER))
 
-    def check(self) -> None:
-        """Say in the log whether the connection works."""
+    def problem(self) -> str:
+        """What's wrong with the connection, or "" if it works."""
         try:
-            self._call("/api/")
-            log.info("connected to Home Assistant")
+            if "message" in self._call("/api/"):
+                return ""
         except urllib.error.HTTPError as exc:
-            log.error("Home Assistant refused HA_TOKEN" if exc.code in (401, 403) else "Home Assistant error %s", *([] if exc.code in (401, 403) else [exc.code]))
-        except (OSError, ValueError) as exc:
-            log.error("can't reach Home Assistant (%s)", type(exc).__name__)
+            if exc.code in (401, 403):
+                return "Home Assistant didn't accept that token."
+            if exc.code in (301, 302, 303, 307, 308):
+                return "That address sends visitors on to another one. Use the address your browser ends up at."
+        except (OSError, ValueError, TypeError) as exc:
+            log.info("home check: %s", type(exc).__name__)
+            return "I couldn't reach Home Assistant at that address."
+        return "Something answered at that address, but it isn't Home Assistant."
 
     def names_protected(self, request: str) -> bool:
         return any(_plain(p) in _plain(request) for p in self.protect)
@@ -139,7 +184,7 @@ class Home:
             code = got.get("data", {}).get("code")
         except urllib.error.HTTPError as exc:
             if exc.code in (401, 403):
-                return "Home Assistant didn't accept my key. Check HA_TOKEN in my settings.", False
+                return "Home Assistant didn't accept my key. Put a new one in Settings, under Home Assistant.", False
             return f"Home Assistant had a problem (error {exc.code}).", False
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
             log.warning("home: %s", type(exc).__name__)

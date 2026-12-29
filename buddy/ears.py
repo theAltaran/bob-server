@@ -14,9 +14,24 @@ _CLEAR = -0.36  # average log-probability. In noisy tests, mistakes scored -0.39
 class Ears:
     def __init__(self, folder: str) -> None:
         from faster_whisper import WhisperModel
+        from faster_whisper.vad import get_vad_model
 
         self._model = WhisperModel(folder, device="cpu", compute_type="int8", cpu_threads=_THREADS, local_files_only=True)
         self._lock = threading.Lock()
+        self._voices, self._voices_lock = get_vad_model(), threading.Lock()
+
+    def speaking(self, samples: bytes) -> bool:
+        """Whether someone is talking at the end of `samples` (about a second), however quiet the microphone is."""
+        import numpy as np
+
+        sound = np.frombuffer(samples, "<i2").astype("float32") / 32768
+        sound = sound[len(sound) % 512:]
+        if not len(sound):
+            return False
+        sound = sound - sound.mean()
+        sound *= min(200, 0.3 / max(1e-6, float(np.abs(sound).max())))
+        with self._voices_lock:
+            return float(np.max(np.ravel(self._voices(sound))[-3:])) > 0.5
 
     def hear(self, samples: bytes) -> tuple[str, bool]:
         """The words in a recording ("" if nobody spoke), and whether they were clear."""

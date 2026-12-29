@@ -6,16 +6,30 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import pytest
 
 from buddy.brain import Brain
-from buddy.home import Home, request_in
+from buddy.home import Home, connected, request_in, tidy_address
 from buddy.store import Store
+from test_accounts import add, body, make_key
+from test_app import request, site  # noqa: F401
 
 
 @pytest.fixture
 def house(tmp_path):
     """A stand-in Home Assistant, and a boB connected to it whose chat model just says "chat"."""
-    asked, state = [], {"kind": "action_done", "speech": "Turned on the light", "code": None, "covers": []}
+    asked, state = [], {"kind": "action_done", "speech": "Turned on the light", "code": None, "covers": [], "moved": ""}
+    sent = []
 
     class Fake(BaseHTTPRequestHandler):
+        def do_GET(self):
+            sent.append(self.headers["Authorization"])
+            good = self.headers["Authorization"] == "Bearer good"
+            body = b'{"message": "API running."}' if self.path == "/api/" else b"[]"
+            self.send_response(302 if state["moved"] else 200 if good else 401)
+            if state["moved"]:
+                self.send_header("Location", state["moved"])
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
         def do_POST(self):
             data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             good = self.headers["Authorization"] == "Bearer good" and self.path == "/api/conversation/process"
@@ -40,7 +54,7 @@ def house(tmp_path):
     def say(text, unsure=False, allowed=True):
         return brain.answer({**store.add_message("me", text), "unsure": unsure, "home": allowed}, datetime(2026, 12, 28, 14))["reply"]
 
-    say.asked, say.state, say.brain, say.url = asked, state, brain, url
+    say.asked, say.state, say.brain, say.url, say.sent = asked, state, brain, url, sent
     yield say
     server.shutdown()
 
@@ -85,8 +99,9 @@ def test_failures_never_sound_like_success(house):
     assert "didn't accept my key" in house("turn on the tv")
     house.brain._link = Home("http://127.0.0.1:1", "good")
     assert "didn't get an answer" in house("turn on the tv")
-    house.brain._link = None
-    assert house("turn on the tv") == "chat"
+    house.brain.connect(None)
+    assert "not connected" in house("turn on the tv") and house("is the tv on") == "chat"
+    assert house("turn on the tv", allowed=False) == "chat"
 
 
 def test_can_you_see(house):
@@ -151,3 +166,61 @@ def test_people_without_permission_never_reach_the_house(house):
     assert house("yes", allowed=False) == "chat"  # can't approve someone else's request
     assert house("yes") == "chat"  # and that cleared it
     assert house.asked == []
+
+
+@pytest.mark.parametrize("text, want", [
+    ("http://192.168.1.20:8123", "http://192.168.1.20:8123"), (" http://192.168.1.20:8123/lovelace/0?x=1 ", "http://192.168.1.20:8123"),
+    ("192.168.1.20", "http://192.168.1.20:8123"), ("homeassistant.local", "http://homeassistant.local:8123"), ("ha:9000", "http://ha:9000"),
+    ("ha.example.org", "https://ha.example.org"), ("https://HA.example.org/", "https://ha.example.org"), ("http://[fd00::5]:8123", "http://[fd00::5]:8123"),
+    ("", None), ("ftp://ha", None), ("file:///etc/passwd", None), ("http://", None), ("http://me:pw@ha:8123", None), ("ha:port", None),
+    ("two words", None), ("http://ha\r\nX: y", None),
+])
+def test_addresses(text, want):
+    assert tidy_address(text) == want
+
+
+async def test_each_person_connects_their_own(site, house):
+    buddy, port = site
+    hub = buddy.hub
+
+    async def save(url=house.url, token="good", protect="", headers=None):
+        status, raw = await request(port, "POST", "/account/home", {"url": url, "token": token, "protect": protect}, headers=headers)
+        return status, body(raw).get("error", "")
+
+    assert body((await request(port, "GET", "/account"))[1])["home"] is None
+    for bad, why in (({"token": "wrong"}, "didn't accept"), ({"url": "http://127.0.0.1:1"}, "couldn't reach"), ({"url": "nope nope"}, "address"),
+                     ({"token": ""}, "Paste a token"), ({"token": "a b"}, "token")):
+        status, error = await save(**bad)
+        assert status == 400 and why in error, bad
+    assert buddy.store.home() is None
+
+    assert await save(token=" Bearer good ", protect="Tank 1, ,Fan ") == (200, "")
+    status, raw = await request(port, "GET", "/account")
+    assert body(raw)["home"] == {"url": house.url, "protect": "Tank 1, Fan"} and "good" not in raw
+    assert buddy.brain.link.protect == ("Tank 1", "Fan") and buddy.brain.link.problem() == ""
+
+    # Without a new token, only the list can change: a saved token never goes to another address.
+    house.sent.clear()
+    assert await save(token="", protect="Fan") == (200, "")
+    assert (await save(url=house.url.replace("127.0.0.1", "localhost"), token=""))[0] == 400
+    assert house.sent == [] and buddy.store.home() == {"url": house.url, "token": "good", "protect": "Fan"}
+
+    # A redirect isn't followed, so the token stays where it was meant for.
+    house.state["moved"] = house.url + "/elsewhere"
+    assert "sends visitors on" in (await save())[1]
+    assert len(house.sent) == 1
+    house.state["moved"] = ""
+
+    sam, theirs = await add(port, "Sam", ["home", "devices"])
+    kim, others = await add(port, "Kim")
+    assert body((await request(port, "GET", "/account", headers=theirs))[1])["home"] is None
+    assert (await save(headers=others))[0] == 403
+    assert await save(headers=theirs) == (200, "")
+    key = await make_key(port, ["home"], theirs)
+    assert (await request(port, "POST", "/account/home", {"url": house.url, "token": "good", "protect": ""}, headers=key))[0] == 401
+    assert (await request(port, "POST", "/account/home/delete", {}))[0] == 200
+    assert buddy.store.home() is None and buddy.brain.link is None
+    assert connected(hub._store.view(sam)).problem() == ""  # only mine was disconnected
+    await request(port, "POST", "/people/delete", {"id": sam})
+    assert hub._store._all("SELECT user FROM homes") == [{"user": 1}] and hub._store.view(1).home() is None
+

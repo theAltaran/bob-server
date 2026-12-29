@@ -20,6 +20,7 @@ from html import escape
 from pathlib import Path
 
 from buddy.accounts import KEY_PERMISSIONS, PERMISSIONS, REMEMBER, Refused, Who
+from buddy.box import Box
 from buddy.ears import MAX_SECONDS, RATE
 
 log = logging.getLogger("buddy.web")
@@ -35,7 +36,7 @@ _SCRIPTS = {f"/{name}": Path(__file__).with_name(name) for name in ("mic.js", "s
 _LOGIN = Path(__file__).with_name("login.html")
 _API = "/api/v1/"
 _PUBLIC = {("GET", "/"), ("POST", "/login"), ("POST", "/setup")}  # everything else needs a cookie or a key
-_FOR_DEVICES = {"msg", "busy", "face", "scene"}  # devices aren't sent the memory, lists or thoughts
+_FOR_DEVICES = {"msg", "busy", "face", "scene", "ringing"}  # devices aren't sent the memory, lists or thoughts
 _READ_TIMEOUT = 20.0
 _WRITE_TIMEOUT = 20.0
 _PING_INTERVAL = 15.0
@@ -83,6 +84,8 @@ class Web:
                     raise _HttpError(401, "bad or missing key" if path.startswith(_API) else "sign in first")
                 if method == "GET" and path in ("/wake", _API + "wake"):
                     await self._wake(who, headers, reader, writer)
+                elif (method, path) == ("GET", _API + "box"):
+                    await self._box(who, headers, reader, writer)
                 else:
                     body = await asyncio.wait_for(self._body(reader, path, headers), _READ_TIMEOUT)
                     await self._route(who, method, path, headers, body, writer)
@@ -142,6 +145,11 @@ class Web:
         if (method, path) == ("POST", "/send"):
             self._send(who, self._parse(headers, body))
             return await self._json(writer, 200, {"ok": True})
+        if (method, path) == ("POST", "/quiet"):
+            self._parse(headers, body)
+            self._hub.buddy(who.user).quiet()
+            self._hub.buddy(who.user).brain.drop()
+            return await self._json(writer, 200, {"ok": True})
         if api:
             if (method, path) == ("GET", "/me"):
                 return await self._json(writer, 200, {"name": who.name, "device": who.device, "permissions": sorted(who.permissions),
@@ -158,6 +166,12 @@ class Web:
             return await self._respond(writer, 200, "text/javascript", _SCRIPTS[path].read_bytes())
         if (method, path) == ("GET", "/account"):
             return await self._json(writer, 200, self._account(who))
+        tried = re.fullmatch(r"/voices/([\w-]{1,80})/([\d.]{1,5})", path, re.ASCII)
+        if tried and method == "GET":
+            sound = await self._hub.try_voice(tried[1], tried[2])
+            if sound is None:
+                raise _HttpError(404, "no such voice")
+            return await self._respond(writer, 200, "audio/wav", sound)
         if method != "POST":
             raise _HttpError(404, "not found")
         await self._post(who, path, headers, self._parse(headers, body), writer)
@@ -187,6 +201,18 @@ class Web:
         elif path == "/account/password":
             await asyncio.to_thread(accounts.change_password, who, _text(data, "old"), _text(data, "new"), address)
             hub.changed(who.user)
+        elif path == "/account/timezone":
+            hub.set_timezone(who, _text(data, "zone"), data.get("only_if_unset") is True)
+        elif path == "/account/voice":
+            hub.set_voice(who, _text(data, "voice"), _text(data, "speed"))
+        elif path == "/account/personality":
+            hub.set_personality(who, data)
+        elif path == "/account/home":
+            await asyncio.to_thread(hub.set_home, who, _text(data, "url"), _text(data, "token"), _text(data, "protect"))
+            hub.use_home(who.user)
+        elif path == "/account/home/delete":
+            hub.forget_home(who)
+            hub.use_home(who.user)
         elif path == "/account/keys":
             reply["key"] = accounts.add_key(who, _text(data, "name"), data.get("permissions", []))
         elif path == "/account/keys/delete":
@@ -209,7 +235,7 @@ class Web:
     def _account(self, who: Who) -> dict:
         accounts = self._hub.accounts
         return {"id": who.user, "name": who.name, "admin": who.admin, "permissions": sorted(who.permissions), "all": PERMISSIONS,
-                "deviceAll": {k: v for k, v in KEY_PERMISSIONS.items() if who.can(k)}, "keys": accounts.keys(who),
+                "deviceAll": {k: v for k, v in KEY_PERMISSIONS.items() if who.can(k)}, "keys": accounts.keys(who), "home": self._hub.home(who), **self._hub.likes(who),
                 "people": accounts.people() if who.admin else None}
 
     async def _wake(self, who, headers, reader, writer) -> None:
@@ -217,19 +243,16 @@ class Web:
         host = headers.get("host", "")
         if not who.device and headers.get("origin", "").partition("://")[2] != host:
             raise _HttpError(403, "not from this page")  # browsers let any website open a WebSocket, so check
-        key = headers.get("sec-websocket-key", "")
-        if headers.get("upgrade", "").lower() != "websocket" or not key:
-            raise _HttpError(400, "WebSocket only")
+        accept = _accept(headers)
         if self._listeners >= _MAX_LISTENERS:
             raise _HttpError(503, "too many microphones")
         listener = self._hub.wake.listener() if self._hub.wake else None
         if listener is None:
             raise _HttpError(404, "the wake word is switched off")
         self._listeners += 1
+        self._hub.floor.microphones += 1
         try:
-            accept = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
-            await self._write(writer, ("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
-                                       f"Sec-WebSocket-Accept: {accept}\r\n\r\n").encode())
+            await self._write(writer, accept)
             checked = time.monotonic()
             while True:
                 if time.monotonic() - checked > _PING_INTERVAL:
@@ -245,9 +268,27 @@ class Web:
                 if kind != 2 or len(data) % 2:
                     continue
                 for word in await asyncio.to_thread(listener.feed, data):
+                    if word == "hey" and not await self._hub.floor.claim(listener, False, 0):
+                        continue  # a box is answering, or another page
                     await self._write(writer, bytes([0x81, len(word)]) + word.encode())
         finally:
             self._listeners -= 1
+            self._hub.floor.microphones -= 1
+
+    async def _box(self, who, headers, reader, writer) -> None:
+        """The desk box's one connection: everything goes over this WebSocket. See box.py."""
+        accept = _accept(headers)
+        queue = self._join(who)
+
+        async def send(kind: int, data: bytes) -> None:
+            size = bytes([len(data)]) if len(data) < 126 else b"\x7e" + struct.pack(">H", len(data))
+            await self._write(writer, bytes([128 | kind]) + size + data)
+
+        try:
+            await self._write(writer, accept)
+            await Box(self._hub, who, send).run(lambda: _frame(reader), queue)
+        finally:
+            self._clients.pop(queue, None)
 
     async def _listen(self, headers, body, writer) -> None:
         # Like JSON, this type can't be sent from another website without permission.
@@ -290,11 +331,16 @@ class Web:
             raise _HttpError(400, "nothing to delete")
         self._hub.buddy(who.user).delete(table, row_id)
 
-    async def _events(self, who, writer) -> None:
+    def _join(self, who) -> asyncio.Queue:
+        """Start collecting live updates for one page or device."""
         if len(self._clients) >= _MAX_CLIENTS or sum(w.user == who.user for w in self._clients.values()) >= _MAX_CLIENTS_EACH:
             raise _HttpError(503, "too many open pages")
         queue: asyncio.Queue = asyncio.Queue(maxsize=100)
         self._clients[queue] = who
+        return queue
+
+    async def _events(self, who, writer) -> None:
+        queue = self._join(who)
         try:
             await self._write(writer, b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
                                       b"Cache-Control: no-store\r\nX-Accel-Buffering: no\r\nConnection: close\r\n\r\nretry: 2000\n\n")
@@ -378,8 +424,18 @@ def _id(data: dict) -> int:
     return data["id"]
 
 
+def _accept(headers: dict[str, str]) -> bytes:
+    """The answer that turns a request into a WebSocket."""
+    key = headers.get("sec-websocket-key", "")
+    if headers.get("upgrade", "").lower() != "websocket" or not key:
+        raise _HttpError(400, "WebSocket only")
+    accept = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
+    return ("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+            f"Sec-WebSocket-Accept: {accept}\r\n\r\n").encode()
+
+
 async def _frame(reader) -> tuple[int, bytes]:
-    """One WebSocket message from a browser."""
+    """One WebSocket message from a browser or a box."""
     first, second = await reader.readexactly(2)
     size = second & 127
     if size == 126:

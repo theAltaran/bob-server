@@ -1,0 +1,34 @@
+{
+ "made_from": "ee8ce56990e29769a8f2db9d5f9093585681d2911ca4f803b9e345622dcb66b4",
+ "idle": [
+  "wave",
+  "dance",
+  "juggle",
+  "cartwheel",
+  "jacks",
+  "catch",
+  "duel",
+  "trampoline",
+  "weights",
+  "nap",
+  "banana",
+  "skate",
+  "conga",
+  "highfive",
+  "romancandles",
+  "balloon"
+ ],
+ "actions": [
+  "lighton",
+  "lightoff",
+  "lever",
+  "search",
+  "clock",
+  "alarm",
+  "write",
+  "crossoff",
+  "file",
+  "toss",
+  "wheel"
+ ]
+}

@@ -1,0 +1,368 @@
+// boB on your desk. This only shows, listens and speaks: what boB does is decided by the server (buddy/box.py).
+//
+// Tap: talk to boB, or stop him talking. Hold for a second: microphone off or on. Slide up or down: volume.
+// BOOT button for three seconds: Wi-Fi setup. So does holding the screen for six, but only while there's no connection.
+#include <Arduino.h>
+#include <ArduinoJson.h>
+#include <NetworkClientSecure.h>
+#include <WiFi.h>
+#include <atomic>
+#include <freertos/idf_additions.h>
+#include <freertos/stream_buffer.h>
+
+#include "board.h"
+#include "picture.h"
+#include "revision.h"
+#include "setup_page.h"
+#include "websocket.h"
+
+SET_LOOP_TASK_STACK_SIZE(16 * 1024);
+
+static const size_t PIECE = 2560;  // bytes of sound per message: 80 ms
+static const int BOOT_BUTTON = 0;
+
+static Settings settings;
+static Picture picture;
+static uint8_t* rings;
+static StreamBufferHandle_t heard, speech;
+static std::atomic<bool> muted{ false }, connected{ false }, hush{ false };
+static std::atomic<float> level{ 0 };
+static bool sound = false, talking = false;
+static String why;  // the reason for the last start, for the server's log
+
+// From the network to the screen, and taps the other way.
+enum What { ONLINE, FACE, STATE, SCENE, END, NOTE };
+struct News { What what; int n; uint8_t* data; char text[160]; };
+static QueueHandle_t news, taps;
+
+static void tell(What what, int n = 0, const char* text = "", uint8_t* data = nullptr) {
+  News e = { what, n, data, "" };
+  strlcpy(e.text, text, sizeof e.text);
+  if (xQueueSend(news, &e, pdMS_TO_TICKS(500)) != pdTRUE) free(data);
+}
+
+// --- sound ---
+
+static void microphone_task(void*) {
+  static uint8_t piece[PIECE];
+  while (true) {
+    size_t n = 0;
+    while (n < PIECE) { size_t got = board::hear(piece + n, PIECE - n); if (!got) delay(5); n += got; }
+    if (connected && !muted && xStreamBufferSpacesAvailable(heard) >= PIECE) xStreamBufferSend(heard, piece, PIECE, 0);
+  }
+}
+
+static void speaker_task(void*) {
+  static uint8_t piece[1280];
+  bool playing = false;
+  uint32_t last = 0;
+  while (true) {
+    if (hush) { while (xStreamBufferReceive(speech, piece, sizeof piece, 0)) {} level = 0; hush = false; }
+    if (!playing) {
+      if (!xStreamBufferBytesAvailable(speech)) { delay(10); continue; }
+      board::amplifier(true);
+      delay(120);  // let the amplifier settle, and a little sound collect in case Wi-Fi is slow
+      playing = true;
+    }
+    size_t n = xStreamBufferReceive(speech, piece, sizeof piece, pdMS_TO_TICKS(20)) & ~1;
+    if (n) {
+      int16_t* s = (int16_t*)piece;
+      int most = 0;
+      for (size_t i = 0; i < n / 2; i++) most = max(most, abs((int)s[i]));
+      level = min(1.f, most / 14000.f);
+      board::say(piece, n);
+      last = millis();
+    } else {
+      level = 0;
+      if (millis() - last > 400) { board::amplifier(false); playing = false; }
+    }
+  }
+}
+
+// --- the connection ---
+
+static NetworkClient plain;
+static NetworkClientSecure secure;
+static WsReader reader;
+static uint8_t outgoing[PIECE + 8];
+static uint8_t* scene = nullptr;
+static size_t scene_size = 0, scene_have = 0;
+
+static bool send(Client& c, uint8_t kind, size_t size) {  // from outgoing + 8
+  size_t total;
+  uint8_t* start = ws_wrap(outgoing, size, kind, esp_random(), total);
+  return c.write(start, total) == total;
+}
+
+static void received(Client& c, uint8_t kind, uint8_t* data, size_t size) {
+  if (kind == 8) return c.stop();
+  if (kind == 9 && size <= 125) { memcpy(outgoing + 8, data, size); send(c, 10, size); return; }
+  if (kind == 2 && size > 1 && data[0] == 'A') { xStreamBufferSend(speech, data + 1, size - 1, 0); return; }
+  if (kind == 2 && size > 1 && data[0] == 'S') {
+    if (!scene || scene_have + size - 1 > scene_size) return;
+    memcpy(scene + scene_have, data + 1, size - 1);
+    scene_have += size - 1;
+    if (scene_have == scene_size) { tell(SCENE, scene_size, "", scene); scene = nullptr; }
+    return;
+  }
+  if (kind != 1) return;
+  JsonDocument d;
+  if (deserializeJson(d, (const char*)data, size)) return;
+  String t = d["t"] | "";
+  if (t == "hello") board::gain(d["gain"] | 4);
+  else if (t == "face") tell(FACE, face_named(d["face"] | "content"), d["caption"] | "");
+  else if (t == "state") {
+    String s = d["state"] | "idle";
+    tell(STATE, s == "listening" ? LISTENING : s == "working" ? WORKING : s == "talking" ? TALKING : IDLE, d["note"] | "");
+  }
+  else if (t == "end") tell(END, strcmp(d["scene"] | "", "wheel") == 0);
+  else if (t == "hush") { hush = sound; while (hush) delay(2); }
+  else if (t == "scene") {
+    free(scene);
+    scene_size = d["size"] | 0; scene_have = 0;
+    scene = scene_size > 0 && scene_size < 500000 ? (uint8_t*)ps_malloc(scene_size) : nullptr;
+    // The running wheel is the one scene that ends when boB is done, so remember which this is.
+    tell(NOTE, 1, d["scene"] | "");
+  }
+}
+
+static const char* dial(Client*& client) {  // null if it worked, or what's wrong
+  bool tls = settings.server.startsWith("https://");
+  String host = settings.server.substring(tls ? 8 : 7);
+  int colon = host.lastIndexOf(':'), port = tls ? 443 : 80;
+  String name = host;
+  if (colon > 0) { port = host.substring(colon + 1).toInt(); name = host.substring(0, colon); }
+  if (tls) { secure.useBuiltinCACertBundle(); secure.setHandshakeTimeout(10); client = &secure; }
+  else client = &plain;
+  client->stop();
+  client->setTimeout(8000);
+  if (!client->connect(name.c_str(), port)) return tls ? "can't reach boB, or his https isn't right" : "can't reach boB's address";
+  uint8_t raw[16];
+  char key[25];
+  esp_fill_random(raw, sizeof raw);
+  for (int i = 0, bits = 0, have = 0, at = 0; i < 24; i++) {  // base64
+    if (i >= 22) { key[i] = '='; continue; }
+    while (have < 6) { bits = bits << 8 | (at < 16 ? raw[at] : 0); at++; have += 8; }
+    have -= 6;
+    key[i] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"[(bits >> have) & 63];
+  }
+  key[24] = 0;
+  client->print("GET /api/v1/box HTTP/1.1\r\nHost: " + host + "\r\nAuthorization: Bearer " + settings.key +
+                "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: " + key + "\r\n\r\n");
+  String head;
+  for (uint32_t from = millis(); !head.endsWith("\r\n\r\n");) {
+    if (client->available()) head += (char)client->read();
+    else if (millis() - from > 8000 || !client->connected()) break;
+    else delay(5);
+    if (head.length() > 4000) break;
+  }
+  int code = head.startsWith("HTTP/1.") ? head.substring(9, 12).toInt() : 0;
+  if (code == 101) { ((NetworkClient*)client)->setNoDelay(true); return nullptr; }
+  client->stop();
+  Serial.printf("boB answered %d\n", code);
+  return code == 401 ? "my key doesn't work. Make a new one in boB's Settings" : code == 403 ? "boB doesn't answer to that address" :
+         code == 404 ? "boB needs updating on the server" : "boB gave a strange answer";
+}
+
+static void network_task(void*) {
+  static uint8_t incoming[2048];
+  WiFi.mode(WIFI_STA);
+  WiFi.setSleep(false);
+  WiFi.setAutoReconnect(true);
+  WiFi.begin(settings.wifi.c_str(), settings.password.c_str());
+  for (uint32_t since = millis(), wait = 2000;; delay(wait)) {
+    if (WiFi.status() != WL_CONNECTED) {
+      wait = 500;
+      if (millis() - since > 25000) tell(ONLINE, 0, "can't join your Wi-Fi. Hold BOOT for 3 seconds to change it");
+      continue;
+    }
+    Client* client;
+    const char* problem = dial(client);
+    if (problem) {
+      Serial.println(problem);
+      tell(ONLINE, 0, problem);
+      wait = min<uint32_t>(max<uint32_t>(wait, 1000) * 2, 30000);
+      continue;
+    }
+    wait = 2000;
+    Serial.println("connected to boB");
+    reader.reset();
+    xStreamBufferReset(heard);
+    int old;
+    while (xQueueReceive(taps, &old, 0)) {}
+    connected = true;
+    tell(ONLINE, 1);
+    send(*client, 1, snprintf((char*)outgoing + 8, 200, "{\"t\":\"hello\",\"version\":\"%s\",\"why\":\"%s\"}", REVISION, why.c_str()));
+    uint32_t last_in = millis(), last_ping = millis();
+    bool ok = true;
+    while (ok && client->connected()) {
+      int tap;
+      while (ok && xQueueReceive(taps, &tap, 0)) {
+        size_t n = sprintf((char*)outgoing + 8, "{\"t\":\"%s\"}", tap ? "muted" : "tap");
+        ok = send(*client, 1, n);
+      }
+      while (ok && xStreamBufferBytesAvailable(heard) >= PIECE) {
+        xStreamBufferReceive(heard, outgoing + 8, PIECE, 0);
+        ok = send(*client, 2, PIECE);
+      }
+      for (int n; ok && (n = client->available()) > 0;) {
+        n = client->read(incoming, min<int>(n, sizeof incoming));
+        if (n <= 0) break;
+        last_in = millis();
+        ok = reader.feed(incoming, n, [&](uint8_t kind, uint8_t* data, size_t size) { received(*client, kind, data, size); });
+        if (xStreamBufferBytesAvailable(heard) >= PIECE) break;  // don't let the microphone wait on a long scene
+      }
+      if (ok && millis() - last_ping > 8000) { last_ping = millis(); ok = send(*client, 9, 0); }
+      if (millis() - last_in > 25000) ok = false;
+      delay(4);
+    }
+    client->stop();
+    connected = false;
+    hush = sound;
+    free(scene); scene = nullptr;
+    Serial.println("lost boB");
+    tell(ONLINE, 0, "");
+    since = millis();
+  }
+}
+
+// --- the screen ---
+
+static uint8_t* showing = nullptr;
+static bool wheel = false, coming_wheel = false;
+
+static void draw() {
+  picture.step(millis());
+  if (picture.scene_over() && showing) { free(showing); showing = nullptr; }
+  board::frame_start();
+  for (int x = 0, i = 0; x < WIDTH; x += board::STRIP, i++) {
+    Canvas c{ board::strip(i), x, x + board::STRIP };
+    picture.draw(c, rings);
+    board::frame_send(c.pixels, board::STRIP);
+  }
+}
+
+static void hear_news() {
+  News e;
+  while (xQueueReceive(news, &e, 0)) switch (e.what) {
+    case ONLINE:
+      picture.online(e.n);
+      if (static bool said = false; e.n && !said) { said = true; picture.note("Box revision " REVISION); }
+      if (!e.n) { talking = false; picture.state(IDLE); picture.end_scene(); picture.offline_note(e.text); }
+      break;
+    case FACE: picture.caption(e.text); picture.face((Face)e.n); break;
+    case STATE: talking = e.n == TALKING; picture.state((State)e.n); if (e.text[0]) picture.note(e.text); break;
+    case NOTE: coming_wheel = !strcmp(e.text, "wheel"); break;
+    case END: if (!e.n || wheel) picture.end_scene(); break;
+    case SCENE:
+      picture.end_scene();
+      free(showing);
+      showing = e.data;
+      wheel = coming_wheel;
+      if (!picture.scene(showing, e.n)) { free(showing); showing = nullptr; }
+      break;
+  }
+}
+
+static void set_up() {
+  picture.message("Just a moment", "Looking for Wi-Fi networks");
+  draw();
+  picture.message("Let's get connected (r" REVISION ")", setup_begin(settings).c_str());
+  uint32_t last = 0, used = millis();
+  for (; !setup_loop(); delay(2)) {
+    if (millis() - last > 100) { last = millis(); draw(); }
+    if (WiFi.softAPgetStationNum()) used = millis();
+    if (settings.wifi.length() && settings.key.length() && millis() - used > 180000) ESP.restart();  // here by accident: carry on as before
+  }
+  picture.message("Saved!", "Waking up");
+  draw();
+  for (uint32_t from = millis(); millis() - from < 1500; delay(2)) setup_loop();
+  ESP.restart();
+}
+
+static void ask_for_setup(const char* reason) {  // restart into it, so it has the Wi-Fi to itself
+  Preferences p;
+  p.begin("bob", false); p.putBool("setup", true); p.putString("why", reason); p.end();
+  ESP.restart();
+}
+
+static void fingers() {
+  static bool down = false, slid = false;
+  static uint32_t from, seen;
+  static int start, volume;
+  int x, y;
+  bool now = board::touch(x, y);
+  if (now) seen = millis();
+  if (now && !down) { down = true; slid = false; from = millis(); start = y; volume = settings.volume; return; }
+  if (!down) return;
+  if (now) {
+    if (abs(y - start) > 24) slid = true;
+    if (slid) {
+      int v = constrain(volume + (start - y) * 100 / 220, 0, 100);
+      if (v != settings.volume) { settings.volume = v; board::volume(v); }
+      picture.volume(v);
+    } else if (!connected && millis() - from > 6000) ask_for_setup("screen held for setup");
+    return;
+  }
+  if (millis() - seen < 90) return;  // the screen skips a beat now and then
+  down = false;
+  int tap = 0, long_press = 1;
+  if (slid) settings.save();
+  else if (seen - from > 900) {
+    muted = !muted;
+    picture.muted(muted);
+    if (muted) xQueueSend(taps, &long_press, 0);
+  } else if (muted && !talking) picture.note("My microphone is off. Hold me for a second to turn it on");
+  else xQueueSend(taps, &tap, 0);
+}
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(BOOT_BUTTON, INPUT_PULLUP);
+  settings.load();
+  news = xQueueCreate(24, sizeof(News));
+  taps = xQueueCreate(4, sizeof(int));
+  heard = xStreamBufferCreateWithCaps(PIECE * 12, 1, MALLOC_CAP_SPIRAM);
+  speech = xStreamBufferCreateWithCaps(256 * 1024, 1, MALLOC_CAP_SPIRAM);
+  rings = (uint8_t*)ps_malloc(WIDTH * HEIGHT);
+  sound = board::begin();
+  board::turned(settings.upside_down);
+  Serial.printf("boB's box, revision " REVISION ". PSRAM %u, sound %s\n", (unsigned)ESP.getPsramSize(), sound ? "ok" : "NOT FOUND");
+  if (!rings || !heard || !speech) { Serial.println("not enough memory: is PSRAM on?"); while (true) delay(1000); }
+  make_rings(rings);
+  Preferences p;
+  p.begin("bob", false);
+  bool asked = p.getBool("setup", false);
+  if (asked) p.remove("setup");
+  static const char* const REASONS[] = { "unknown", "power on", "reset pin", "restart", "crash", "interrupt watchdog", "task watchdog", "other watchdog", "deep sleep", "power dip", "sdio" };
+  int reason = esp_reset_reason();
+  why = reason < 11 ? REASONS[reason] : String(reason);
+  if (p.isKey("why")) { why += ", " + p.getString("why"); if (!asked) p.remove("why"); }
+  p.end();
+  if (asked || !settings.wifi.length() || !settings.key.length()) set_up();
+  board::volume(settings.volume);
+  if (sound) {
+    xTaskCreatePinnedToCore(microphone_task, "microphone", 4096, nullptr, 6, nullptr, 0);
+    xTaskCreatePinnedToCore(speaker_task, "speaker", 4096, nullptr, 7, nullptr, 1);
+  } else picture.note("I can't find my sound chip");
+  xTaskCreatePinnedToCore(network_task, "network", 16 * 1024, nullptr, 4, nullptr, 0);
+}
+
+void loop() {
+  static uint32_t pressed = 0, frames = 0, counted = 0;
+  uint32_t start = millis();
+  hear_news();
+  fingers();
+  picture.loud(level);
+  draw();
+  if (digitalRead(BOOT_BUTTON)) pressed = 0;
+  else if (!pressed) pressed = start;
+  else if (start - pressed > 3000) ask_for_setup("BOOT held for setup");
+  frames++;
+  if (start - counted > 30000) {
+    Serial.printf("%u pictures a second, %u bytes free\n", (unsigned)(frames * 1000 / (start - counted)), (unsigned)ESP.getFreeHeap());
+    counted = start; frames = 0;
+  }
+  uint32_t took = millis() - start;
+  delay(took < 33 ? 33 - took : 1);
+}

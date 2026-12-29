@@ -2,6 +2,7 @@
 // This only decides what to show. The server checks every request itself.
 const Settings = (() => {
   const box = $("settings");
+  const open = tabbed(box);
   let me;
   const say = (message, bad) => { $("setMessage").textContent = message; $("setMessage").classList.toggle("bad", !!bad); };
   const act = async (path, data, done) => {
@@ -26,6 +27,12 @@ const Settings = (() => {
     f.onsubmit = async e => { e.preventDefault(); go.disabled = true; try { await submit(f); } finally { go.disabled = false; } };
     return f;
   };
+  const choice = (label, options, now) => {
+    const row = el("label", "field", label), s = el("select");
+    s.append(...options.map(([value, text]) => { const o = el("option", "", text); o.value = value; o.selected = value === now; return o; }));
+    row.append(s); row.input = s; return row;
+  };
+  const show = (tab, on) => { $(tab).hidden = !on; if (!on && $(tab).getAttribute("aria-selected") === "true") open($("s-main")); };
   const more = (title, content) => { const d = el("details"); d.append(el("summary", "", title), content); return d; };
   const when = t => t ? new Date(t * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "never";
   const ticked = checks => Object.entries(checks).filter(([, c]) => c.input.checked).map(([p]) => p);
@@ -37,13 +44,80 @@ const Settings = (() => {
     const out = el("div", "row");
     out.append(button("Sign out", async () => { await post("/logout", {}).catch(() => {}); location.reload(); }),
       button("Sign out everywhere else", () => act("/logout", { others: true }, "Done. Only this browser is still signed in.")));
-    $("setAccount").replaceChildren(el("p", "status", `Signed in as ${me.name}${me.admin ? " (admin)" : ""}`), out,
+    const mine = Intl.DateTimeFormat().resolvedOptions().timeZone, zones = new Set([me.timezone, mine, ...(Intl.supportedValuesOf?.("timeZone") || [])]);
+    const zone = choice("Time zone, for reminders and the time of day", [...zones].sort().map(z => [z, z.replaceAll("_", " ") + (z === mine ? " (this browser's)" : "")]), me.timezone);
+    zone.input.onchange = () => act("/account/timezone", { zone: zone.input.value }, "Time zone changed.");
+    $("setMain").replaceChildren(el("p", "status", `Signed in as ${me.name}${me.admin ? " (admin)" : ""}`), out, zone,
       more("Change password", form([old, fresh], "Change password", () =>
         act("/account/password", { old: old.input.value, new: fresh.input.value }, "Password changed. Your other browsers were signed out."))));
   }
+  function voice() {
+    const v = me.voice;
+    if (!v) return $("setVoice").replaceChildren(el("p", "status", "boB's voice isn't working right now. The server's log says why."));
+    const save = data => act("/account/voice", { voice: v.now, speed: v.speed, ...data }, "Saved. That's how boB sounds from now on.");
+    const hear = async name => {
+      wake(); hush(); say("");
+      try {
+        const r = await fetch(`/voices/${name}/${v.speed}`);
+        if (!r.ok) throw new Error("That voice didn't work.");
+        const sound = await audio.decodeAudioData(await r.arrayBuffer());
+        hush(); await play(sound);
+      } catch (err) { say(err.message, true); }
+    };
+    const list = Object.entries(v.all).map(([name, label]) => {
+      const row = el("div", "row"), pick = check(label, name === v.now, () => save({ voice: name }));
+      pick.input.type = "radio"; pick.input.name = "voice"; pick.input.checked = name === v.now;
+      const listen = button("▶ Listen", () => hear(name)); listen.setAttribute("aria-label", "Listen to " + label);
+      row.append(pick, listen); return row;
+    });
+    const speed = choice("Speed", v.speeds, v.speed);
+    speed.input.onchange = () => save({ speed: speed.input.value });
+    $("setVoice").replaceChildren(el("p", "status", "boB uses this voice for you everywhere: this page, your other browsers and your desk boxes."), ...list, speed);
+  }
+  function character() {
+    const p = me.personality, now = p.now;
+    const who = choice("Character", [["", "Just boB"], ...Object.entries(p.characters)], now.character);
+    const traits = Object.fromEntries(Object.entries(p.traits).map(([t, label]) => [t, check(label, now.traits.includes(t), () => limit())]));
+    const limit = () => { const full = ticked(traits).length >= p.most; Object.values(traits).forEach(t => { t.input.disabled = full && !t.input.checked; }); };
+    limit();
+    const grid = el("div", "grid"); grid.append(...Object.values(traits));
+    const length = choice("How much he says", Object.entries(p.lengths), now.length);
+    const own = el("label", "field", "Anything else, in your own words (optional)"), words = el("textarea");
+    words.rows = 2; words.maxLength = p.own; words.value = now.own; words.placeholder = "Call me Captain. Mention my cat now and then."; own.append(words);
+    $("setPersonality").replaceChildren(who, el("p", "status", `Traits, up to ${p.most}. They mix with the character.`), grid, length, own,
+      form([], "Save", () => act("/account/personality", { character: who.input.value, traits: ticked(traits), length: length.input.value, own: words.value }, "Saved. Say something to him!")));
+  }
+  function home() {
+    const may = me.permissions.includes("home"), now = me.home;
+    show("s-home", may || now);
+    const list = [];
+    if (now) {
+      const item = el("div", "item"), head = el("div", "row");
+      head.append(el("strong", "", "Connected"), button("Disconnect", () => confirm("Disconnect Home Assistant? boB forgets its address and token.") && act("/account/home/delete", {}, "Disconnected.")));
+      item.append(head, el("small", "", now.url));
+      if (now.protect) item.append(el("small", "", "Only changed when named: " + now.protect));
+      list.push(item);
+    } else list.push(el("p", "status", "Not connected. boB can switch your lights and answer questions about your home."));
+    if (may) {
+      const url = input("Address", "text", "off"), token = input(now ? "New token (leave empty to keep the one you have)" : "Token", "password", "off"),
+        protect = input("Devices to leave alone unless you name them, separated by commas (optional)", "text", "off");
+      url.input.maxLength = 300; url.input.placeholder = "http://192.168.1.20:8123"; url.input.autocapitalize = "off"; url.input.spellcheck = false;
+      token.input.maxLength = 2000; token.input.required = !now;
+      protect.input.maxLength = 1000; protect.input.required = false;
+      if (now) { url.input.value = now.url; protect.input.value = now.protect; }
+      const help = el("small", "status", "To get a token, open Home Assistant, click your name, then Security, then Long-lived access tokens. A non-admin user's is safest. boB only reaches devices you expose there under Settings, Voice assistants, Expose.");
+      list.push(more(now ? "Change" : "Connect", form([help, url, token, protect], now ? "Save" : "Connect", async () => {
+        say("Checking…");
+        try { await post("/account/home", { url: url.input.value, token: token.input.value, protect: protect.input.value }); }
+        catch (err) { return say(err.message, true); }  // and keep what was typed
+        await load(); say("Saved. boB is connected to your Home Assistant.");
+      })));
+    }
+    $("setHome").replaceChildren(...list);
+  }
   function devices() {
     const may = me.permissions.includes("devices");
-    $("setDevicesPart").hidden = !may && !me.keys.length;
+    show("s-devices", may || me.keys.length);
     const list = me.keys.map(k => {
       const item = el("div", "item"), head = el("div", "row"), can = k.permissions.map(p => me.all[p]).join(", ");
       head.append(el("strong", "", k.name), button("Remove", () => confirm(`Remove ${k.name}? Its key stops working right away.`) && act("/account/keys/delete", { id: k.id }, "Removed.")));
@@ -66,7 +140,7 @@ const Settings = (() => {
     $("setDevices").replaceChildren(...list);
   }
   function people() {
-    $("setPeoplePart").hidden = !me.people;
+    show("s-people", me.people);
     if (!me.people) return;
     const list = me.people.map(p => {
       const item = el("div", "item"), head = el("div", "row");
@@ -97,10 +171,10 @@ const Settings = (() => {
     if (r.status === 401) return location.reload();
     if (!r.ok) throw new Error("Couldn't load your settings.");
     me = await r.json();
-    account(); devices(); people();
+    account(); voice(); character(); home(); devices(); people();
   }
-  $("openSettings").onclick = () => { say(""); box.showModal(); load().catch(err => say(err.message, true)); };
+  $("openSettings").onclick = () => { say(""); open($("s-main")); box.showModal(); load().catch(err => say(err.message, true)); };
   $("closeSettings").onclick = () => box.close();
-  box.onclose = () => { $("setDevices").replaceChildren(); };  // don't leave a new key on the page
+  box.onclose = () => { $("setDevices").replaceChildren(); $("setHome").replaceChildren(); };  // don't leave a new key or a typed token on the page
   return { load };
 })();

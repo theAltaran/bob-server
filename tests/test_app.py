@@ -1,5 +1,8 @@
 import asyncio
+import io
 import json
+import time
+import wave
 from datetime import datetime
 
 import pytest
@@ -12,6 +15,12 @@ from buddy.store import Store
 class FakeBrain:
     scene = ""
 
+    def connect(self, home):
+        self.link = home
+
+    def drop(self):
+        self.dropped = True
+
     def answer(self, message, now):
         if message["text"] == "boom":
             raise BrainError("offline")
@@ -19,6 +28,9 @@ class FakeBrain:
 
 
 class FakeEars:
+    def speaking(self, samples):
+        return max(samples[-2560:], default=0) > 0 and abs(int.from_bytes(samples[-2:], "little", signed=True)) > 100
+
     def hear(self, samples):
         return f"{len(samples)} bytes", False
 
@@ -32,8 +44,18 @@ class FakeWake:
 
 
 class FakeVoice:
-    def say(self, sentence):
-        return b"RIFF" + sentence.encode()
+    default = "one"
+
+    def labels(self):
+        return {"one": "One", "two": "Two"}
+
+    def say(self, sentence, name="", speed=""):
+        self.last = name, speed
+        out = io.BytesIO()
+        with wave.open(out, "wb") as f:  # ten seconds long, and holding the words
+            f.setparams((1, 1, 100, 0, "NONE", ""))
+            f.writeframes(sentence.encode().ljust(1000))
+        return out.getvalue()
 
 
 COOKIE = {}  # signed in as the first person
@@ -59,7 +81,7 @@ async def request(port, method, path, data=None, host="bob.local:8080", ctype="a
                  + "".join(f"{k}: {v}\r\n" for k, v in (COOKIE if headers is None else headers).items()).encode() + b"\r\n" + body)
     raw = await asyncio.wait_for(reader.read(), 5)
     writer.close()
-    return int(raw.split()[1]), raw.decode()
+    return int(raw.split()[1]), raw.decode(errors="replace")
 
 
 async def until(check):
@@ -135,7 +157,7 @@ async def test_messages_can_be_heard_a_sentence_at_a_time(site):
     mine = buddy.store.add_message("me", "secret")["id"]
     reply = buddy.store.add_message("buddy", "It is nearly time for tea! \u23f0\n\u2022 boB says hi")["id"]
     status, raw = await request(port, "GET", f"/voice/{reply}/1")
-    assert status == 200 and "X-Parts: 2" in raw and raw.endswith("RIFFBob says hi")
+    assert status == 200 and "X-Parts: 2" in raw and raw.rstrip().endswith("Bob says hi")
     for path in (f"/voice/{mine}/0", f"/voice/{reply}/2", "/voice/999/0", "/voice/x/0"):
         assert (await request(port, "GET", path))[0] == 404
     buddy.hub.voice = None
@@ -177,3 +199,38 @@ async def test_wake_word_socket(site):
     writer.close()
     buddy.hub.wake = None
     assert " 404 " in (await dial("https://bob.local"))[2]
+
+
+async def test_reaction_ends_five_seconds_after_talking(site, monkeypatch):
+    buddy, port = site
+    noon, clock = datetime(2026, 1, 1, 12), time.monotonic()
+    monkeypatch.setattr("buddy.app.time.monotonic", lambda: clock)
+
+    def face_after(seconds):
+        nonlocal clock
+        clock += seconds
+        buddy.rest(noon)
+        return buddy.face["face"]
+
+    buddy.react("happy", "hm")
+    assert face_after(4) == "happy"
+    buddy.spoke(1, 0, 10)
+    buddy.spoke(1, 0, 10)  # a second device says it too
+    assert face_after(9) == "happy"
+    buddy.spoke(1, 1, 10)  # fetched a little early: it starts when the first sentence ends
+    assert face_after(15) == "happy"
+    assert face_after(2) == "content"
+
+
+async def test_telling_an_alarm_to_stop(site):
+    buddy, port = site
+    enough = ["stop", "Stop!", "okay bob, stop it", "turn off the alarm", "turn it off please", "Thanks", "shut up", "cancel the timer", "that's enough"]
+    other = ["stop the washing machine", "turn off the kitchen lights", "what time is it", "thanks, and what's the weather?", "cancel tea"]
+    assert not any(buddy.quiets(text) for text in enough)  # nothing is ringing
+    buddy.store.add_reminder("tea", 1)
+    buddy.ring(datetime.now())
+    assert [t for t in enough if not buddy.quiets(t)] == [] and [t for t in other if buddy.quiets(t)] == []
+    await buddy.receive("what time is it", False, lambda: False)
+    assert buddy.ringing == "tea"
+    got = await buddy.receive("okay, stop", False, lambda: False)
+    assert buddy.ringing == "" and got["ok"] and got["reply"] == "Okay, I've stopped it."
