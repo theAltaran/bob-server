@@ -16,6 +16,12 @@ const Settings = (() => {
     i.type = type; i.autocomplete = autocomplete; i.required = true; i.maxLength = type === "password" ? 200 : 32;
     row.append(i); row.input = i; return row;
   };
+  const STARS = "*".repeat(25);
+  const secret = (label, saved) => {  // a key or token. The stars only say there is one: the real one never comes to the browser
+    const row = input(label + (saved ? " (saved. Type a new one to replace it)" : ""), "password", "off");
+    if (saved) { row.input.placeholder = STARS; row.input.className = "saved"; row.input.required = false; }
+    return row;
+  };
   const check = (label, on, change) => {
     const row = el("label", "check"), i = el("input");
     i.type = "checkbox"; i.checked = on; if (change) i.onchange = () => change(i.checked);
@@ -48,9 +54,32 @@ const Settings = (() => {
     const zone = choice("Time zone, for reminders and the time of day", [...zones].sort().map(z => [z, z.replaceAll("_", " ") + (z === mine ? " (this browser's)" : "")]), me.timezone);
     zone.input.onchange = () => act("/account/timezone", { zone: zone.input.value }, "Time zone changed.");
     $("setMain").replaceChildren(el("p", "status", `Signed in as ${me.name}${me.admin ? " (admin)" : ""} · boB ${me.version}${me.versionName && ` “${me.versionName}”`}`), out,
-      el("p", "status", `boB thinks with ${me.ai.name}, ${me.ai.model}.` + (me.ai.name === "OpenAI" ? " What you say to him, and what he remembers about you, is sent to OpenAI." : "")), zone,
+      el("p", "status", `boB thinks with ${me.ai.name}, ${me.ai.model}.` + (me.ai.name === "OpenAI" ? " What you say to him, and what he remembers about you, is sent to OpenAI." : "")), zone, weather(),
       more("Change password", form([old, fresh], "Change password", () =>
         act("/account/password", { old: old.input.value, new: fresh.input.value }, "Password changed. Your other browsers were signed out."))));
+  }
+  function weather() {
+    const now = me.weather, ready = now.key && now.zip, item = el("div", "item");
+    const zip = input("Zip code", "text", "postal-code"), key = secret("Pirate Weather API key", now.key);
+    zip.input.maxLength = 5; zip.input.inputMode = "numeric"; zip.input.pattern = "[0-9]{5}"; zip.input.title = "Five digits"; zip.input.value = now.zip;
+    // Once it's set up the box works by itself. Before that it's part of the form.
+    const on = check("Let boB check the weather", ready ? now.on : true, on => ready && act("/account/weather", { zip: now.zip, on, key: "" }, on ? "The weather is on." : "The weather is off."));
+    item.append(el("strong", "", "Weather"));
+    if (!now.key && !me.admin) item.append(el("small", "", "An admin needs to add a Pirate Weather key before boB can check the weather."));
+    else {
+      item.append(on);
+      if (now.place) item.append(el("small", "", `For ${now.place}. Ask things like “do I need an umbrella tomorrow?”`));
+      const fields = me.admin ? [zip, key, el("small", "status", "Get a free key at pirateweather.net. Everyone here shares it, each with their own zip code. A new key can take 20 minutes to start working.")] : [zip];
+      const change = form(fields, "Save", async () => {
+        say("Checking…");
+        try { await post("/account/weather", { zip: zip.input.value, on: on.input.checked, key: key.input.value }); }
+        catch (err) { return say(err.message, true); }  // and keep what was typed
+        await load(); say(`Saved. The weather is ${me.weather.on ? "on" : "off"}, for ${me.weather.place}.`);
+      });
+      item.append(change);
+      if (now.key && me.admin) item.append(button("Forget the key", () => confirm("Forget the Pirate Weather key? Nobody's boB can check the weather without it.") && act("/account/weather/key/delete", {}, "Forgotten.")));
+    }
+    return item;
   }
   function voice() {
     const v = me.voice;
@@ -95,15 +124,15 @@ const Settings = (() => {
     if (now) {
       const item = el("div", "item"), head = el("div", "row");
       head.append(el("strong", "", "Connected"), button("Disconnect", () => confirm("Disconnect Home Assistant? boB forgets its address and token.") && act("/account/home/delete", {}, "Disconnected.")));
-      item.append(head, el("small", "", now.url));
+      item.append(head, el("small", "", now.url), el("small", "", "Token: " + STARS));
       if (now.protect) item.append(el("small", "", "Only changed when named: " + now.protect));
       list.push(item);
     } else list.push(el("p", "status", "Not connected. boB can switch your lights and answer questions about your home."));
     if (may) {
-      const url = input("Address", "text", "off"), token = input(now ? "New token (leave empty to keep the one you have)" : "Token", "password", "off"),
+      const url = input("Address", "text", "off"), token = secret("Token", now),
         protect = input("Devices to leave alone unless you name them, separated by commas (optional)", "text", "off");
       url.input.maxLength = 300; url.input.placeholder = "http://192.168.1.20:8123"; url.input.autocapitalize = "off"; url.input.spellcheck = false;
-      token.input.maxLength = 2000; token.input.required = !now;
+      token.input.maxLength = 2000;
       protect.input.maxLength = 1000; protect.input.required = false;
       if (now) { url.input.value = now.url; protect.input.value = now.protect; }
       const help = el("small", "status", "To get a token, open Home Assistant, click your name, then Security, then Long-lived access tokens. A non-admin user's is safest. boB only reaches devices you expose there under Settings, Voice assistants, Expose.");
@@ -153,9 +182,9 @@ const Settings = (() => {
       item.append(head, el("small", "", about), ...before, form([...after, model, looked, list], "Save", () => save(using)));
       return item;
     };
-    const url = input("Address", "text", "off"), key = input(now.openai.key ? "New API key (one is saved)" : "API key", "password", "off");
+    const url = input("Address", "text", "off"), key = secret("API key", now.openai.key);
     url.input.maxLength = 300; url.input.value = now.ollama.url; url.input.placeholder = "http://192.168.1.20:11434"; url.input.autocapitalize = "off"; url.input.spellcheck = false;
-    key.input.maxLength = 500; key.input.placeholder = "sk-…";
+    key.input.maxLength = 500; key.input.required = true; if (!now.openai.key) key.input.placeholder = "sk-…";
     const keys = [form([key], "Save key", async () => {
       say("Checking the key with OpenAI…");
       try { await post("/ai/key", { key: key.input.value }); } catch (err) { return say(err.message, true); }
@@ -267,6 +296,6 @@ const Settings = (() => {
   }
   $("openSettings").onclick = () => { say(""); open($("s-main")); box.showModal(); load().catch(err => say(err.message, true)); };
   $("closeSettings").onclick = () => box.close();
-  box.onclose = () => { $("setDevices").replaceChildren(); $("setHome").replaceChildren(); $("setAi").replaceChildren(); };  // don't leave a new key or a typed token on the page
+  box.onclose = () => { $("setMain").replaceChildren(); $("setDevices").replaceChildren(); $("setHome").replaceChildren(); $("setAi").replaceChildren(); };  // don't leave a new key or a typed token on the page
   return { load, changed };
 })();

@@ -11,6 +11,7 @@ from buddy.app import Hub
 from buddy.brain import BrainError
 from buddy.mind import Mind
 from buddy.store import Store
+from buddy.weather import Weather
 
 
 class FakeBrain:
@@ -68,7 +69,7 @@ COOKIE = {}  # signed in as the first person
 @pytest.fixture
 async def site(tmp_path):
     store = Store(tmp_path / "b.db")
-    hub = Hub(store, lambda store: FakeBrain(), mind=Mind(store, "http://ollama:11434", "small:3b"), name="<Bud>", voice=FakeVoice(), ears=FakeEars(), wake=FakeWake(), domains=("mine.org",))
+    hub = Hub(store, lambda store: FakeBrain(), mind=Mind(store, "http://ollama:11434", "small:3b"), weather=Weather(store), name="<Bud>", voice=FakeVoice(), ears=FakeEars(), wake=FakeWake(), domains=("mine.org",))
     COOKIE["Cookie"] = "bob_session=" + hub.accounts.setup(hub.accounts.setup_code, "Al", "correct horse", "")
     server = await asyncio.start_server(hub.web.handle, "127.0.0.1", 0)
     buddy = hub.buddy(1)

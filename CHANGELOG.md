@@ -3,6 +3,10 @@
 The server and the desk box share one version number and are released together. Up to 0.6 they were only counted for the box,
 as "revision 6" and so on; the numbers here are the same ones with 0. in front.
 
+## 0.8.2
+- boB can check the weather with Pirate Weather: right now, the coming hours, the week and official alerts. An admin adds the key in Settings, on the Main tab. Each person has their own zip code, and can switch it off.
+- Settings shows stars where a key or token is saved, so it's clear there is one. The real one still never leaves the server.
+
 ## 0.8.1
 - Settings has an AI tab, for admins: boB can think with Ollama or with OpenAI, and which model. It's one choice for everyone. The other one's settings are kept, to switch back.
 - Once a day the server looks for new models, on Ollama and OpenAI. It only updates the list, never the model in use.

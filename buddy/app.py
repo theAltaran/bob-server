@@ -30,6 +30,7 @@ from buddy.floor import Floor
 from buddy.home import Home, connected, protected, tidy_address
 from buddy.mind import Mind
 from buddy.store import Store
+from buddy.weather import Weather
 from buddy.web import Web
 from buddy.when import next_repeat, say_when
 
@@ -201,13 +202,13 @@ class Buddy:
 class Hub:
     """Everyone's boBs, and what they share: the accounts, the web server, the voice and the ears."""
 
-    def __init__(self, store: Store, make_brain: Callable[[Store], Brain], *, mind: Mind, name: str, voice: "voices.Voices | None" = None,
+    def __init__(self, store: Store, make_brain: Callable[[Store], Brain], *, mind: Mind, weather: Weather, name: str, voice: "voices.Voices | None" = None,
                  ears: "hearing.Ears | None" = None, wake: "waking.Wake | None" = None, domains: tuple[str, ...] = ()) -> None:
         self.accounts = Accounts(store)
         self.floor, self.fleet = Floor(), Fleet(store)
         self.boxes: set = set()  # the desk boxes connected now
         self._batteries: dict[int, tuple[deque[int], int]] = {}  # by key: the last few millivolts, and when
-        self.mind, self.voice, self.ears, self.wake = mind, voice, ears, wake
+        self.mind, self.weather, self.voice, self.ears, self.wake = mind, weather, voice, ears, wake
         self.web = Web(self, name=name, domains=domains)
         self._store, self._make_brain = store, make_brain
         self._buddies: dict[int, tuple[Buddy, asyncio.Task]] = {}
@@ -270,6 +271,12 @@ class Hub:
         store.set_setting("voice", voice)
         store.set_setting("speed", speed)
 
+    def set_weather(self, who: Who, zip_code: str, on: bool, key: str) -> None:
+        """Slow, so run it beside the event loop."""
+        if key.strip() and not who.admin:
+            raise Refused(403, "Only an admin can change the key.")
+        self.weather.save(self._store.view(who.user), zip_code, on, key)
+
     async def try_voice(self, voice: str, speed: str) -> bytes | None:
         if self.voice is None or voice not in self.voice.labels() or speed not in voices.SPEEDS:
             return None
@@ -287,7 +294,7 @@ class Hub:
         label = lambda known: {k: v[0] for k, v in known.items()}
         voice = store.setting("voice")
         return {
-            "timezone": store.zone().key,
+            "timezone": store.zone().key, "weather": self.weather.about(store),
             "voice": None if self.voice is None else {
                 "now": voice if voice in self.voice.labels() else self.voice.default, "speed": store.setting("speed") or "1",
                 "all": self.voice.labels(), "speeds": list(voices.SPEEDS.items())},
@@ -464,7 +471,8 @@ def main() -> None:
     if len(sys.argv) == 3 and sys.argv[1] == "reset-password":
         return _reset_password(store, sys.argv[2])
     mind = Mind(store, env.get("OLLAMA_URL", "http://127.0.0.1:11434"), env.get("OLLAMA_MODEL", "qwen2.5:3b"))
-    hub = Hub(store, lambda view: Brain(view, mind, name=_NAME, home=connected(view)), mind=mind, name=_NAME, voice=voices.load("voices", env.get("BUDDY_DEFAULT_VOICE", "").strip() or "en_US-ryan-medium"),
+    weather = Weather(store)
+    hub = Hub(store, lambda view: Brain(view, mind, name=_NAME, home=connected(view), weather=weather), mind=mind, weather=weather, name=_NAME, voice=voices.load("voices", env.get("BUDDY_DEFAULT_VOICE", "").strip() or "en_US-ryan-medium"),
               ears=hearing.load("ears"), wake=waking.load("wake"),
               domains=tuple(d.strip(" .") for d in env.get("BUDDY_DOMAINS", "").lower().split(",") if d.strip(" .")))
     asyncio.run(hub.run("0.0.0.0", _PORT))

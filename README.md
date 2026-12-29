@@ -24,6 +24,10 @@ it has already pulled) or OpenAI (an API key and a model). A new choice is tried
 and what boB remembers about them is sent there; sound never is. The key is stored unencrypted in the memory file in `DATA_DIR`, and is
 never shown again or sent to a browser.
 
+**The weather** comes from [Pirate Weather](https://pirateweather.net), switched on in Settings on the Main tab. One key, from an admin, serves everyone;
+each person has their own US zip code. The zip code is looked up once, at zippopotam.us, and Pirate Weather gets a location rounded to about a kilometer.
+The key is stored unencrypted in the memory file, and is never shown again.
+
 **Personalities** are in `buddy/personality.py`: add a line there for a new one. **Voices** are [Piper](https://huggingface.co/rhasspy/piper-voices)
 models: add one to the `Dockerfile`, and its name to `LABELS` in `buddy/voice.py`. Alba is CC BY 4.0, Cori is CC BY 4.0 and the Northern
 English man is CC BY-SA 4.0; check a voice's `MODEL_CARD` before adding it.

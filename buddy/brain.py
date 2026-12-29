@@ -9,12 +9,14 @@ never claims to have done something it didn't.
 
 import json
 import re
+import time
 from datetime import datetime
 
 from buddy import battery, personality
 from buddy.home import Home, is_order, is_rule, needs_asking, request_in, scene_for, seen, worth_rephrasing
 from buddy.mind import BrainError, Mind
 from buddy.store import Store, best_match, words
+from buddy.weather import Weather, WeatherError, about_weather
 from buddy.when import parse_repeat, parse_when, say_when
 
 FACES = ["happy", "excited", "curious", "content", "sleepy", "grumpy", "confused"]
@@ -32,6 +34,8 @@ _UNDERSTAND_SCHEMA = {
     },
     "required": ["intent", "subject", "items", "list", "facts"],
 }
+#: The same, for someone who has the weather switched on.
+_WEATHER_SCHEMA = {**_UNDERSTAND_SCHEMA, "properties": {**_UNDERSTAND_SCHEMA["properties"], "intent": {"type": "string", "enum": [*INTENTS, "weather"]}}}
 _CHAT_SCHEMA = {
     "type": "object",
     "properties": {
@@ -87,6 +91,13 @@ _EXAMPLES = [
 ]
 
 
+_WEATHER = "\n- weather: asks about the weather or forecast outside, or something that depends on it, like what to wear out."
+_WEATHER_EXAMPLES = [
+    ("do I need a jacket tomorrow?", {"intent": "weather", "subject": "", "items": [], "list": "", "facts": []}),
+    ("remind me to bring an umbrella at 8", {"intent": "add_reminder", "subject": "bring an umbrella", "items": [], "list": "", "facts": []}),
+]
+_FOLLOW_UP = 600  # seconds after a weather answer in which "and on Friday?" is likely about it too
+
 _REPHRASE_SCHEMA = {"type": "object", "properties": {"request": {"type": "string"}}, "required": ["request"]}
 _REPHRASE = ("Rewrite the message as one plain smart-home request: \"turn on the X\", \"turn off the X\", \"set the X to N%\", "
              "\"is the X on\", \"which X are on\" or \"what is the temperature in the X\". Use the user's own device names. "
@@ -126,9 +137,16 @@ def _only_time(text: str) -> str | None:
     return rest if _TIME_WORDS.fullmatch(rest) else None
 
 
+def _another_day(text: str) -> bool:
+    """"And on Sunday?", "what about tomorrow night?": the same question about another time."""
+    rest = re.sub(r"^\W*(?:(?:and|or|what about|how about|ok|okay)\b\W*)+", "", text, flags=re.I)
+    return ("?" in text or rest != text) and bool(_only_time(re.sub(r"\bweekend\b", "week", rest, flags=re.I)))
+
+
 class Brain:
-    def __init__(self, store: Store, mind: Mind, *, name: str, home: Home | None = None) -> None:
+    def __init__(self, store: Store, mind: Mind, *, name: str, home: Home | None = None, weather: Weather | None = None) -> None:
         self.store, self._mind, self.name = store, mind, name
+        self._weather, self._weather_at = weather, -_FOLLOW_UP  # when it last came up
         self.scene = ""  # what the stick figures should act out for the last message, see show.js
         self._waiting: str | None = None  # a reminder that still needs a time
         self._asked: str | None = None  # a request with a gap in it, waiting for "what about?"
@@ -142,10 +160,11 @@ class Brain:
     # --- call 1: what do they want? ---
 
     def understand(self, text: str) -> dict:
-        messages = [{"role": "system", "content": _UNDERSTAND}]
-        for said, meant in _EXAMPLES:
+        weather = self._has_weather()
+        messages = [{"role": "system", "content": _UNDERSTAND.replace("\n- chat:", _WEATHER + "\n- chat:") if weather else _UNDERSTAND}]
+        for said, meant in _EXAMPLES + (_WEATHER_EXAMPLES if weather else []):
             messages += [{"role": "user", "content": said}, {"role": "assistant", "content": json.dumps(meant)}]
-        got = self._ask([*messages, {"role": "user", "content": text}], _UNDERSTAND_SCHEMA, 0)
+        got = self._ask([*messages, {"role": "user", "content": text}], _WEATHER_SCHEMA if weather else _UNDERSTAND_SCHEMA, 0)
         said = words(text)
         # Keep only what the user really said: small models like to fill blanks in from the examples.
         got["items"] = [i.strip() for i in got.get("items", []) if words(i) and words(i) <= said]
@@ -163,7 +182,7 @@ class Brain:
 
     # --- call 2: talk ---
 
-    def chat(self, text: str, now: datetime, before: int, learned: list[str] = ()) -> dict:
+    def chat(self, text: str, now: datetime, before: int, learned: list[str] = (), weather: str = "") -> dict:
         style = personality.read(self.store.setting("personality"))
         facts = "\n".join(f"- {f['text']}" for f in self.store.facts()[-60:]) or "- nothing yet"
         system = (
@@ -172,8 +191,8 @@ class Brain:
             "question first. Don't end every reply with a question.\n"
             f"It is {now:%A, %B} {now.day}, {now.year}, {now:%I:%M %p}.\n"
             "You can chat, answer general questions, remember things, set reminders and timers, and keep lists. You "
-            "have no internet, so you can't look up weather, news or anything live, and you can't see or control the "
-            f"server itself. {_HOUSE_ON if self.home else _HOUSE_OFF} If you don't know, say so.\n"
+            f"have no internet, so you can't look up {'' if self._has_weather() else 'weather, '}news or anything live, and you can't see or control the "
+            f"server itself. {self._about_weather(weather)} {_HOUSE_ON if self.home else _HOUSE_OFF} If you don't know, say so.\n"
             f"What you know about the user you're talking to:\n{facts}\n"
             "Use these naturally, and never ask for something you already know.\n"
             "thought: your own private aside in the first person, at most six words, not a repeat of the reply. "
@@ -201,6 +220,17 @@ class Brain:
             face = "happy"  # the small model overuses "confused"
         return {"reply": reply, "thought": str(got.get("thought", "")).strip()[:80],
                 "face": face if face in FACES else "content"}
+
+    def _has_weather(self) -> bool:
+        return self._weather is not None and self._weather.on(self.store)
+
+    def _about_weather(self, report: str) -> str:
+        if report:
+            return ("You just checked the weather. If they ask about it, answer just what was asked, only from this report, and never make up "
+                    f"numbers. It's read aloud, so say \"degrees\", and don't list everything. Otherwise leave it out.\n<weather>\n{report}\n</weather>\n")
+        if self._has_weather():
+            return "You can check the weather when asked, but you haven't for this message, so don't say what it's like."
+        return "They can switch on the weather in Settings."
 
     # --- the two together ---
 
@@ -236,7 +266,9 @@ class Brain:
         if done:
             reply, thought, face = done
             return {"reply": reply, "thought": thought, "face": face, "done": True}
-        got = self.understand(text)
+        recent = self._has_weather() and time.monotonic() - self._weather_at < _FOLLOW_UP
+        # "And on Sunday?" would otherwise look like the start of a reminder.
+        got = {"intent": "weather", "facts": []} if recent and _another_day(text) else self.understand(text)
         learned = [f for f in got["facts"] if self.store.add_fact(f)]
         if learned:
             self.scene = "file"
@@ -244,7 +276,16 @@ class Brain:
         if done:
             reply, thought, face = done
             return {"reply": reply, "thought": thought, "face": face, "done": True}
-        return self.chat(text, now, message["id"], learned)
+        weather, asks = "", got.get("intent") == "weather"
+        if self._has_weather() and (asks or about_weather(text) or recent):
+            try:
+                weather = self._weather.report(self.store)
+            except WeatherError as exc:
+                if asks or about_weather(text):
+                    return {"reply": str(exc), "thought": "No sky today.", "face": "confused"}
+            if asks or about_weather(text):
+                self._weather_at = time.monotonic()
+        return self.chat(text, now, message["id"], learned, weather)
 
     def connect(self, home: Home | None) -> None:
         """Use this Home Assistant from now on. A "yes" meant for the old one doesn't count."""
@@ -302,6 +343,8 @@ class Brain:
             return self._home_says(confirm, True)
         if confirm and _NO.match(text):
             return "Okay, I've left it alone.", "Better safe.", "content"
+        if self._has_weather() and about_weather(text) and not is_order(text) and not (request_in(text) or ("", False))[1]:
+            return None  # that's outside
         thing = seen(text)
         if thing:
             question = f"are {'any' if ' ' not in thing else 'the'} {thing} on"  # "lights" alone means any of them

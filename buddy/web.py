@@ -214,6 +214,12 @@ class Web:
         elif path == "/account/home/delete":
             hub.forget_home(who)
             hub.use_home(who.user)
+        elif path == "/account/weather":
+            await asyncio.to_thread(hub.set_weather, who, _text(data, "zip"), data.get("on") is True, _text(data, "key"))
+        elif path == "/account/weather/key/delete":
+            if not who.admin:
+                raise _HttpError(403, "Only an admin can do that.")
+            hub.weather.forget_key()
         elif path == "/account/keys":
             reply["key"] = accounts.add_key(who, _text(data, "name"), data.get("permissions", []))
         elif path == "/account/keys/delete":
