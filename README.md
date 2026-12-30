@@ -46,11 +46,16 @@ An admin can also show a Sign up button on the sign-in page, under People. It's 
 nothing else until you tick it.
 
 **Email and codes.** Once an admin sets up a mail server under Connections, everyone can confirm their address on the Main tab. After that, "Forgot password?" on
-the sign-in page emails them a code. They can also turn on codes for signing in on a new browser or phone, or an admin can for everyone, under People. A browser
+the sign-in page emails them a code. Signing in on a new browser or phone also takes a code, for everyone, unless an admin
+switches that off under People: then each person chooses for themselves. A browser
 that has shown a code isn't asked again for as long as it's used every 90 days. Desk boxes use their own keys, and aren't asked.
 
 If email is broken: `docker compose exec bob python -m buddy reset-password NAME` sets a new password, and `docker compose exec bob python -m buddy codes-off`
 switches codes off for everyone.
+
+**Wrong passwords.** After ten wrong passwords or codes within an hour, an address can't sign in for an hour, and four times as long each next time. Admins can
+unblock it under People. Addresses on your own network are never blocked. Behind a proxy, boB takes the visitor's address from `X-Real-IP`, so the proxy has to
+send the real one. With Nginx Proxy Manager behind Cloudflare, put this in the proxy host's Advanced tab: `real_ip_header CF-Connecting-IP;`
 
 Sign in over https:// where you can. Over plain http:// the password crosses your network unencrypted.
 
@@ -91,6 +96,11 @@ container, and that user's email and password in Settings > Connections. Then ev
 Nothing is requested before a yes or a clear pick. All requests come from that one user, so its permissions in Seerr decide whether they need approval first, and
 its limits count for everyone together. boB's log says who asked. If your library has a name of its own, give it there too, and boB uses it instead of "Jellyfin".
 
+boB checks every five minutes whether something arrived, and tells whoever asked. Desk boxes say it aloud too, but not between 10 at night and 8 in the morning.
+
+**"Hey Bob, good morning"** gets you a short briefing: the weather, today's reminders, and what's new in the library since the last time, or at least the last day.
+It's put together by code in `buddy/briefing.py`, not by the AI, so nothing in it is made up.
+
 **Email.** Also under Connections: a mail server (SMTP), its username and password, and the address to send from. boB uses it for codes and
 forgotten passwords. What it looks like is in `buddy/letters.py`. The connection is always encrypted. Like the other keys, both passwords are stored unencrypted in the memory file, and are never shown again.
 
@@ -113,7 +123,9 @@ you in chat, but can't open settings, and can't use Home Assistant unless you ti
 
 **The Android app** (`android/`) is boB's web page with its own icon, so it rarely needs an update when the server gets one. Install `boB-VERSION-android.apk` from a
 release and type the address you open boB with in a browser: the microphone needs an `https://` one. To change the address later, hold the app's icon. "Hey Bob"
-only listens while the app is on screen. `android/build.sh` builds it, and says what it needs. Keep a copy of its signing key: without it, phones refuse updates.
+only listens while the app is on screen. Reminders and news come as notifications when it isn't, if you allow them. The phone fetches what's coming whenever you
+leave the app, and otherwise about every 15 minutes (Android may take longer for apps you hardly open), then rings by itself, even without a connection. So a
+short timer you set on a desk box may ring there but not on the phone. `android/build.sh` builds it, and says what it needs. Keep a copy of its signing key: without it, phones refuse updates.
 
 **Tests:**
 

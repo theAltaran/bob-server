@@ -27,10 +27,11 @@ from buddy.accounts import Accounts, Refused, Who
 from buddy.brain import Brain, BrainError
 from buddy.fleet import Fleet
 from buddy.floor import Floor
+from buddy.guard import Guard
 from buddy.home import Home, connected, protected, tidy_address
 from buddy.mail import Mail
 from buddy.mind import Mind
-from buddy.seerr import Seerr
+from buddy.seerr import Seerr, SeerrError
 from buddy.signin import SignIn
 from buddy.store import Store
 from buddy.weather import Weather
@@ -95,6 +96,12 @@ class Buddy:
         message = {**self.store.add_message(who, text), **({"asks": True} if asks else {})}
         self.broadcast("msg", message)
         return message
+
+    def tell(self, text: str) -> None:
+        """Something they didn't just ask for. Desk boxes say it aloud, unless it's night."""
+        self.broadcast("msg", {**self.store.add_message("news", text), "aloud": 8 <= self.now().hour < 22})
+        if not self._busy and not self.ringing:
+            self.react("excited", text if len(text) < 60 else "I have news!", 60)
 
     def _set_busy(self, busy: bool) -> None:
         self._busy = busy
@@ -214,6 +221,7 @@ class Hub:
         self._batteries: dict[int, tuple[deque[int], int]] = {}  # by key: the last few millivolts, and when
         self.mind, self.weather, self.voice, self.ears, self.wake = mind, weather, voice, ears, wake
         self.seerr, self.mail = seerr or Seerr(store), Mail(store, name)
+        self.guard = Guard(store)
         self.signin = SignIn(store, self.accounts, self.mail, name)
         self.web = Web(self, name=name, domains=domains)
         self._store, self._make_brain = store, make_brain
@@ -354,6 +362,11 @@ class Hub:
         return {k: got[k] for k in ("busy", "face", "ringing", "voice", "ears", "wake")} if who.device else {
             **got, "wants_email": self.mail.on() and not self.signin.confirmed(who.user)}
 
+    def upcoming(self, who: Who) -> dict:
+        """For the Android app, which has to ring by itself when it isn't open."""
+        store = self._store.view(who.user)
+        return {"user": who.user, "reminders": store.reminders()[:100], "news": store.news(int(time.time()) - 86400)[-10:]}
+
     def receive(self, who: Who, text: str, unsure: bool) -> asyncio.Future | None:
         def may_use_home() -> bool:  # asked when boB gets to the message, not when it was sent
             now = self.accounts.fresh(who)
@@ -457,6 +470,19 @@ class Hub:
                 log.exception("looking for models failed")
             await asyncio.sleep(3600)
 
+    async def look_for_movies(self) -> None:
+        while True:
+            await asyncio.sleep(300)
+            try:
+                known = {p["id"] for p in self.accounts.people()}
+                for user, text in await asyncio.to_thread(self.seerr.arrived):
+                    if user in known:
+                        self.buddy(user).tell(text)
+            except SeerrError as exc:
+                log.info("movies: %s", exc)
+            except Exception:
+                log.exception("looking for movies failed")
+
     async def run(self, host: str, port: int) -> None:
         for person in self.accounts.people():
             self.buddy(person["id"])  # so reminders ring even before they open the page
@@ -466,11 +492,12 @@ class Hub:
         if self.accounts.setup_code:
             log.warning("no accounts yet. Open the page and make yours with this setup code: %s", self.accounts.setup_code)
         async with server:
-            looking = asyncio.create_task(self.look_for_models())  # kept, or it could be thrown away
+            looking = [asyncio.create_task(job) for job in (self.look_for_models(), self.look_for_movies())]  # kept, or they could be thrown away
             try:
                 await self.tick()
             finally:
-                looking.cancel()
+                for job in looking:
+                    job.cancel()
 
 
 def _reset_password(store: Store, name: str) -> None:

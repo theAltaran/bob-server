@@ -12,7 +12,7 @@ import re
 import time
 from datetime import datetime
 
-from buddy import battery, films, personality
+from buddy import battery, briefing, films, personality
 from buddy.home import Home, is_order, is_rule, needs_asking, request_in, scene_for, seen, worth_rephrasing
 from buddy.mind import BrainError, Mind
 from buddy.seerr import Seerr, SeerrError
@@ -160,6 +160,7 @@ class Brain:
         self._link = home
         self.home: Home | None = None  # the house, while answering someone who is allowed to use it
         self._confirm: str | None = None  # something in the house, waiting for a yes
+        self._seerr = seerr
         self._films = films.Films(seerr, lambda *a: self._ask(*a), store.user) if seerr else None
 
     def _ask(self, messages: list[dict], schema: dict, temperature: float) -> dict:
@@ -210,7 +211,7 @@ class Brain:
             "face: happy for most replies, excited for good news or jokes, curious when asking, content when calm, "
             "sleepy late at night, grumpy only when teasing, confused only when you don't understand."
         )
-        history = [{"role": "assistant" if m["who"] == "buddy" else "user", "content": m["text"]}
+        history = [{"role": "assistant" if m["who"] in ("buddy", "news") else "user", "content": m["text"]}
                    for m in self.store.messages(16) if m["id"] < before and m["who"] != "notice"][-12:]
         messages = [{"role": "system", "content": system}, *history, {"role": "user", "content": text}]
         if learned:
@@ -281,6 +282,11 @@ class Brain:
         if waiting and len(text.split()) <= 8 and parse_when(_as_time(text), now):
             reply, thought, face = self._save_reminder(waiting, _as_time(text), now)
             return {"reply": reply, "thought": thought, "face": face, "done": True}
+        if briefing.wanted(text):  # before the movies: it isn't a title
+            self.drop()
+            self.scene = ""
+            return {"reply": briefing.briefing(self.store, now, self._weather, self._seerr), "thought": "Rise and shine." if now.hour < 12 else "Better late than never.",
+                    "face": "happy", "done": True}
         if self._films:
             done = self._movies(self._films.reply, text, bool(message.get("unsure")))
             if done:

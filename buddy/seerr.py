@@ -7,12 +7,13 @@ import json
 import logging
 import re
 import threading
+import time
 import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date
+from datetime import date, datetime
 
 from buddy.accounts import Refused
 from buddy.home import tidy_address
@@ -24,6 +25,10 @@ log = logging.getLogger("buddy.seerr")
 _UNKNOWN, _PENDING, _COMING, _PARTLY, _HERE, _BLOCKED, _DELETED = range(1, 8)  # Seerr's numbers for how a title stands
 _DECLINED, _COMPLETED = 3, 5  # and for a request
 _ADMIN, _MANAGES, _MAY, _MAY_MOVIE, _MAY_SHOW, _APPROVED, _APPROVED_MOVIE, _APPROVED_SHOW = 2, 16, 32, 262144, 524288, 128, 256, 512  # what a user may do
+_WAITING = """CREATE TABLE IF NOT EXISTS awaited (user INTEGER NOT NULL, kind TEXT NOT NULL, item INTEGER NOT NULL, season INTEGER NOT NULL DEFAULT 0,
+  title TEXT NOT NULL, at INTEGER NOT NULL, partly INTEGER NOT NULL DEFAULT 0, told INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (user, kind, item, season))"""
+_PATIENCE = 6 * 3600  # a season that has some episodes for this long is still coming out, not still downloading
+_FORGET = 365 * 86400
 _MOST = 5_000_000  # bytes. Someone with a long career has a long list
 
 
@@ -58,6 +63,7 @@ def _why(exc: urllib.error.HTTPError) -> dict:
 class Seerr:
     def __init__(self, store: Store) -> None:
         self._shared = store.view(0)  # it's for everyone
+        store._write(_WAITING)
         self._lock = threading.Lock()
         self._session = ""  # only kept in memory
 
@@ -226,8 +232,84 @@ class Seerr:
         status, got = self._call("/request", {"mediaType": item["kind"], "mediaId": item["id"], **({"seasons": list(seasons)} if item["kind"] == "tv" else {})})
         if status != 201:  # it answers 202 when there was nothing left to ask for
             raise SeerrError("That one's already been requested.")
+        self.await_it(item, seasons, who)
         log.info("requested for person %d: %s%s", who, item["title"], f", seasons {list(seasons)}" if seasons else "")
         return isinstance(got, dict) and got.get("status") == _PENDING - 1
+
+    # --- telling whoever asked ---
+
+    def await_it(self, item: dict, seasons: list[int], who: int) -> None:
+        """Remember that `who` wants to hear when this is there. A season at a time: they arrive like that."""
+        for season in seasons or [0]:
+            self._shared._write("INSERT OR REPLACE INTO awaited (user, kind, item, season, title, at) VALUES (?, ?, ?, ?, ?, ?)",
+                                who, item["kind"], item["id"], season, item["title"], int(time.time()))
+
+    def arrived(self) -> list[tuple[int, str]]:
+        """What to tell whom now. Each thing is only told once. Slow, so run it beside the event loop."""
+        now, out = int(time.time()), []
+        self._shared._write("DELETE FROM awaited WHERE at < ?", now - _FORGET)
+        rows = self._shared._all("SELECT * FROM awaited ORDER BY user, at, season") if self.on() else []
+        looked: dict[tuple, dict] = {}
+        for kind, item in dict.fromkeys((r["kind"], r["item"]) for r in rows):  # all of it first, so nothing is crossed off and then not told
+            try:
+                looked[kind, item] = _standing(self._call(f"/{kind}/{item}?language=en")[1])
+            except SeerrError:
+                if not looked:
+                    break  # it's off, most likely. Next time, then
+            except (KeyError, TypeError, AttributeError) as exc:
+                log.warning("could not read how %s %d stands: %s", kind, item, type(exc).__name__)
+        for user, kind, item in dict.fromkeys((r["user"], r["kind"], r["item"]) for r in rows if (r["kind"], r["item"]) in looked):
+            standing, news = looked[kind, item], {"here": [], "partly": [], "declined": []}
+            mine = [r for r in rows if (r["user"], r["kind"], r["item"]) == (user, kind, item)]
+            for r in mine:
+                state, key = standing.get(r["season"], ""), (user, kind, item, r["season"])
+                if state in ("here", "declined"):
+                    self._shared._write("DELETE FROM awaited WHERE user = ? AND kind = ? AND item = ? AND season = ?", *key)
+                    news[state].append(r["season"])
+                elif state == "partly" and not r["partly"]:
+                    self._shared._write("UPDATE awaited SET partly = ? WHERE user = ? AND kind = ? AND item = ? AND season = ?", now, *key)
+                elif state == "partly" and not r["told"] and now - r["partly"] > _PATIENCE:
+                    self._shared._write("UPDATE awaited SET told = 1 WHERE user = ? AND kind = ? AND item = ? AND season = ?", *key)
+                    news[state].append(r["season"])
+            title, name = mine[0]["title"], self.library()
+            part = lambda seasons: f"{'Season' if len(seasons) == 1 else 'Seasons'} {listed(seasons)} of {title}" if seasons[0] else title
+            if news["here"]:
+                out.append((user, f"Good news! {part(news['here'])} {'are' if len(news['here']) > 1 else 'is'} ready to watch in {name}."))
+            if news["partly"]:
+                out.append((user, f"The first episodes of {part(news['partly'])[0].lower() + part(news['partly'])[1:]} are in {name}. The rest will follow."))
+            if news["declined"]:
+                out.append((user, f"{part(news['declined'])} won't be coming: the request was turned down in Seerr."))
+        return out
+
+    def added(self, since: float, most: int) -> tuple[list[str], int]:
+        """What's new in the library, newest first: up to `most` titles, and how many more there are."""
+        try:
+            got = self._call("/media?filter=allavailable&sort=mediaAdded&take=40")[1]["results"]
+            new = [m for m in got if m.get("mediaType") in ("movie", "tv") and datetime.fromisoformat(m["mediaAddedAt"]).timestamp() > since]
+            with ThreadPoolExecutor(4) as pool:
+                shown = list(pool.map(lambda m: self._call(f"/{m['mediaType']}/{int(m['tmdbId'])}?language=en")[1], new[:most]))
+            return [str(g.get("title") or g.get("name") or "something without a name")[:100] for g in shown], len(new) - len(shown)
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            log.warning("could not read what's new: %s", type(exc).__name__)
+            raise SeerrError("Seerr sent something I can't read.") from exc
+
+
+def listed(things: list) -> str:
+    """"1, 2 and 3"."""
+    names = [str(t) for t in things]
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+
+
+def _standing(got: dict) -> dict[int, str]:
+    """By season, or 0 for a movie: "here", "partly", "declined", or nothing yet."""
+    media = got.get("mediaInfo") or {}
+    asked = [r for r in media.get("requests") or [] if not r.get("is4k")]
+    tv = "seasons" in got
+    have = {s["seasonNumber"]: s.get("status") for s in media.get("seasons") or []} if tv else {0: media.get("status")}
+    wanted = lambda states: {s["seasonNumber"] for r in asked if (r.get("status") == _DECLINED) is states for s in (r.get("seasons") or [] if tv else [{"seasonNumber": 0}])}
+    out = {n: {_HERE: "here", _PARTLY: "partly"}.get(status, "") for n, status in have.items()}
+    out |= {n: "declined" for n in wanted(True) - wanted(False) if not out.get(n) and have.get(n) not in (_PENDING, _COMING)}
+    return out
 
 
 def _row(r: dict) -> dict:

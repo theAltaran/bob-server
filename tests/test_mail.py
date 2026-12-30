@@ -51,8 +51,9 @@ async def mail(site, monkeypatch):
     return lambda path="", **data: request(port, "POST", "/links/mail" + path, data), lambda: request(port, "GET", "/account")
 
 
-async def test_settings(mail, caplog):
+async def test_settings(mail, site, caplog):  # noqa: F811
     post, account = mail
+    codes_off = lambda: request(site[1], "POST", "/people/codes", {"on": False})
     for wrong, tell in (({"host": "http://x"}, "mail server"), ({"port": "smtp"}, "port is a number"), ({"sender": "al"}, "email address"), ({"password": ""}, "Type the password"),
                         ({"password": "nope"}, "app password"), ({"host": "elsewhere.com"}, "couldn't reach")):
         status, raw = await post(**{**GOOD, **wrong})
@@ -64,6 +65,8 @@ async def test_settings(mail, caplog):
     assert PASSWORD not in raw and body(raw)["links"]["mail"] == {"host": "smtp.example.com", "port": 465, "user": "al@example.com", "sender": "al@example.com", "password": True, "test_to": ""}
     assert (await post(**{**GOOD, "password": "", "sender": "bob@example.com"}))[0] == 200  # the saved one, for the same server
     assert "Type the password" in (await post(**{**GOOD, "password": "", "host": "other.example.com"}))[1]
+    assert (await post("/delete"))[0] == 409  # sign-in codes need it
+    assert (await codes_off())[0] == 200
     assert (await post("/delete"))[0] == 200
     assert body((await account())[1])["links"]["mail"]["host"] == ""
     assert PASSWORD not in caplog.text and "al@example.com" not in caplog.text

@@ -2,6 +2,7 @@ package io.github.thealtaran.bob;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.NotificationManager;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -54,7 +55,8 @@ public class Main extends Activity {
   private EditText address;
   private TextView note;
   private String trying = "";  // the address being opened
-  private boolean failed, open, shown;
+  private boolean failed, open;
+  static volatile boolean shown;  // on screen: then the page rings, and the phone needn't
   private final List<PermissionRequest> waiting = new ArrayList<>();
 
   @Override protected void onCreate(Bundle state) {
@@ -127,7 +129,9 @@ public class Main extends Activity {
       @Override public void onPageCommitVisible(WebView v, String url) {
         if (failed || trying.isEmpty() || !ours(Uri.parse(url))) return;
         open = true;
-        saved.edit().putString("address", trying).apply();
+        Uri at = Uri.parse(url);
+        saved.edit().putString("address", trying).putString("page", at.getScheme() + "://" + at.getEncodedAuthority()).apply();
+        signedIn(url);
         asking.setVisibility(View.GONE);
         web.setVisibility(View.VISIBLE);
       }
@@ -157,9 +161,21 @@ public class Main extends Activity {
     return w;
   }
 
+  /** Once they're signed in, reminders ring on this phone too, if they allow it. */
+  private void signedIn(String url) {
+    String cookies = CookieManager.getInstance().getCookie(url);
+    if (cookies == null || !cookies.matches("(?s).*\\b(__Host-bob|bob_session)=.*")) return;
+    if (!Rings.allowed(this) && !saved.getBoolean("asked", false) && waiting.isEmpty()) {
+      saved.edit().putBoolean("asked", true).apply();
+      requestPermissions(new String[] { Manifest.permission.POST_NOTIFICATIONS }, 2);
+    }
+    Sync.start(this);
+  }
+
   private boolean mayHear() { return checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED; }
 
   @Override public void onRequestPermissionsResult(int code, String[] names, int[] results) {
+    if (code != 1) return;
     List<PermissionRequest> all = new ArrayList<>(waiting);
     waiting.clear();
     for (PermissionRequest r : all) if (mayHear()) r.grant(r.getResources()); else r.deny();
@@ -263,6 +279,7 @@ public class Main extends Activity {
   @Override protected void onStart() {
     super.onStart();
     shown = true;
+    getSystemService(NotificationManager.class).cancelAll();  // it's all on the page
     if (open) web.evaluateJavascript(HEAR, null);
     else if (failed && !trying.isEmpty()) go(trying);  // perhaps the Wi-Fi is back
   }
@@ -271,6 +288,7 @@ public class Main extends Activity {
     shown = false;
     web.evaluateJavascript(DEAF, null);
     CookieManager.getInstance().flush();  // stay signed in
+    if (open) Sync.start(this);  // they may just have set a timer
     super.onStop();
   }
 

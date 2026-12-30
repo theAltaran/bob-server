@@ -67,7 +67,7 @@ class Store:
 
     def forget_user(self, user: int) -> None:
         with self._lock, self._db:
-            for t in (*_TABLES, "homes", "settings", "sessions", "keys", "known"):
+            for t in (*_TABLES, "homes", "settings", "sessions", "keys", "known", "awaited"):
                 self._db.execute(f"DELETE FROM {t} WHERE user = ?", (user,))
             self._db.execute("DELETE FROM users WHERE id = ?", (user,))
 
@@ -90,6 +90,10 @@ class Store:
 
     def message(self, message_id: int) -> dict | None:
         return next(iter(self._all("SELECT id, who, text, at FROM messages WHERE id = ? AND user = ?", message_id, self.user)), None)
+
+    def news(self, since: int) -> list[dict]:
+        """What boB said of his own accord."""
+        return self._all("SELECT id, text, at FROM messages WHERE user = ? AND who = 'news' AND at > ? ORDER BY id", self.user, since)
 
     def add_thought(self, text: str) -> dict:
         at = int(time.time())

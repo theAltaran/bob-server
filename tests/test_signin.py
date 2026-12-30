@@ -52,6 +52,7 @@ async def post(site):
     buddy, port = site
     post = Post(buddy.hub, port)
     post.buddy = buddy
+    buddy.store.view(0).set_setting("codes", "off")  # the default has a test of its own
     return post
 
 
@@ -172,6 +173,18 @@ async def test_codes_for_everyone(post):
     assert post.hub.signin.confirmed(2) and post.hub.signin.address(2) == "s@example.com"
     post.hub.signin.turn_off()
     assert "next" not in (await post.login("sam", PASSWORD))[1]
+
+
+async def test_codes_are_for_everyone_once_there_is_email(post):
+    post.buddy.store.view(0).set_setting("codes", "")
+    assert (await post.login())[1]["next"] == "email"  # even an admin without an address: asked for one, not locked out
+    post.hub.mail.on = lambda: False
+    assert "next" not in (await post.login())[1]
+    post.hub.mail.on = lambda: True
+    await post.confirm()
+    assert (await post.account())["email"]["everyone"] and (await post.login())[1]["next"] == "code"
+    await post.ask("/people/codes", on=False)
+    assert "next" not in (await post.login())[1]
 
 
 async def test_forgot_password(post):

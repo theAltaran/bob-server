@@ -17,7 +17,7 @@ import time
 from dataclasses import dataclass, field
 
 from buddy import letters
-from buddy.accounts import Accounts, Refused, Who, good_password
+from buddy.accounts import Accounts, Refused, Who, Wrong, good_password
 from buddy.mail import ADDRESS, Mail, MailError
 from buddy.store import Store
 
@@ -63,7 +63,8 @@ class SignIn:
         return bool(self.address(user) and self._store.view(user).setting("email_ok"))
 
     def everyone(self) -> bool:
-        return self._store.view(0).setting("codes") == "on"
+        """That's how it is once boB can send email, unless an admin says otherwise."""
+        return self._mail.on() and self._store.view(0).setting("codes") != "off"
 
     def asks(self, user: int) -> bool:
         return self.everyone() or self._store.view(user).setting("codes") == "on"
@@ -98,7 +99,7 @@ class SignIn:
 
     def begin(self, name: str, password: str, remember: bool, known: str, address: str) -> dict:
         """`known` is this browser's cookie from an earlier code, `address` where they connect from."""
-        user = self._accounts.check(name, password, address)
+        user = self._accounts.check(name, password, address, known)
         if not self.asks(user) or self._accounts.knows(known, user):
             return self._open(user, remember)
         waiting = _Waiting("sign_in", user, self.address(user), remember)
@@ -204,7 +205,7 @@ class SignIn:
 
     def confirm_address(self, who: Who, ticket: str, code: str) -> None:
         if self._find(ticket, "confirm").user != who.user:
-            raise Refused(403, "That isn't the code.")
+            raise Wrong("That isn't the code.")
         old, was = self.address(who.user), self.confirmed(who.user)
         address = self._check(ticket, "confirm", code).address
         self._set_address(who.user, self._good(address, who.user), True)
@@ -241,7 +242,7 @@ class SignIn:
         self._admins_only(who)
         if on and not (self._mail.on() and self.confirmed(who.user)):
             raise Refused(409, "Confirm your own email address first, on the Main tab. Otherwise you could lock yourself out.")
-        self._store.view(0).set_setting("codes", "on" if on else "")
+        self._store.view(0).set_setting("codes", "on" if on else "off")
 
     def check_new_address(self, address: str) -> str:
         """For a new person. Needed once boB can send email."""
@@ -264,8 +265,9 @@ class SignIn:
 
     def turn_off(self) -> None:
         """For everyone, from the server itself: when email is broken and nobody can get in."""
-        for user in (0, *(p["id"] for p in self._accounts.people())):
-            self._store.view(user).set_setting("codes", "")
+        self._store.view(0).set_setting("codes", "off")
+        for person in self._accounts.people():
+            self._store.view(person["id"]).set_setting("codes", "")
 
     @staticmethod
     def _admins_only(who: Who) -> None:
@@ -312,7 +314,7 @@ class SignIn:
             right = bool(waiting.code) and hmac.compare_digest(digits.encode(), waiting.code.encode())
             backup = not right and backups and self._use_backup(waiting.user, typed)
             if not right and not backup:
-                raise Refused(403, "That isn't the code.")
+                raise Wrong("That isn't the code.")
             del self._waiting[ticket]
         if right and waiting.why == "sign_in" and not self.confirmed(waiting.user):
             now = self.address(waiting.user)

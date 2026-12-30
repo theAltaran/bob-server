@@ -41,6 +41,7 @@ _MIN_PASSWORD, _MAX_PASSWORD = 10, 200
 _MAX_KEYS = 20
 _MAX_PEOPLE = 50  # that can join by themselves
 _FREE_TRIES, _LONGEST_WAIT = 5, 900
+_FROM_ALL = 30  # wrong passwords an hour for one name, from everywhere together
 
 
 class Refused(Exception):
@@ -49,6 +50,13 @@ class Refused(Exception):
     def __init__(self, status: int, message: str) -> None:
         super().__init__(message)
         self.status, self.message = status, message
+
+
+class Wrong(Refused):
+    """A wrong password or code. guard.py counts these."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(403, message)
 
 
 @dataclass(frozen=True)
@@ -91,6 +99,7 @@ class Accounts:
             store._db.executescript(_SCHEMA)
         self._hashing, self._waiting = threading.Lock(), threading.BoundedSemaphore(6)
         self._tries: dict[tuple[str, str], tuple[int, float, float]] = {}  # count, locked until, last try
+        self._everywhere: dict[str, list[float]] = {}  # by name, when it was wrong, from any address
         self._tries_lock = threading.Lock()
         self._nobody = self._hash("nobody's password")  # checked for unknown names, so they take as long as real ones
         #: Needed once, to make the first account: proves you can read the server's log.
@@ -147,7 +156,7 @@ class Accounts:
             raise Refused(409, "boB is already set up. Reload the page to sign in.")
         self._count_try(address, "\0setup")
         if not self.setup_code or not hmac.compare_digest(code.strip().lower().encode(), self.setup_code.encode()):
-            raise Refused(403, "That isn't the setup code. Look for it in boB's log.")
+            raise Wrong("That isn't the setup code. Look for it in boB's log.")
         name, hashed = good_name(name), self._hash(good_password(password))
         # Id 1 owns what was saved before there were accounts. One statement, so only one person can ever win.
         done = self._write("INSERT INTO users (id, name, login, password, admin, at) SELECT 1, ?, ?, ?, 1, ? WHERE NOT EXISTS (SELECT 1 FROM users)",
@@ -159,14 +168,34 @@ class Accounts:
         log.info("the first account is ready")
         return self.start(1, True)
 
-    def check(self, name: str, password: str, address: str) -> int:
-        """Whose name and password this is. That may not be enough to come in: see signin.py."""
+    def _not_everywhere(self, login: str) -> None:
+        """Many addresses guessing one password together. Whoever it belongs to can still come in from a browser they used before."""
+        now = time.monotonic()
+        with self._tries_lock:
+            tries = [t for t in self._everywhere.pop(login[:64], []) if now - t < 3600]
+            if tries:
+                self._everywhere[login[:64]] = tries
+        if len(tries) >= _FROM_ALL:
+            raise Refused(429, "Too many wrong passwords for that name. Try again in an hour, or use a browser you've signed in with before.")
+
+    def _wrong_somewhere(self, login: str) -> None:
+        with self._tries_lock:
+            self._everywhere[login[:64]] = [*self._everywhere.pop(login[:64], []), time.monotonic()][-_FROM_ALL:]
+            while len(self._everywhere) > 2000:
+                del self._everywhere[next(iter(self._everywhere))]
+
+    def check(self, name: str, password: str, address: str, known: str = "") -> int:
+        """Whose name and password this is. That may not be enough to come in: see signin.py. `known`: this browser's cookie for `knows`."""
         login = _login(name)
+        user = self.find(name)
+        if not (user and self.knows(known, user)):
+            self._not_everywhere(login)
         self._count_try(address, login)
         row = next(iter(self._all("SELECT id, password FROM users WHERE login = ?", login)), None)
         if not self._matches(password, row["password"] if row else self._nobody) or row is None:
             log.warning("wrong name or password from %s", address)
-            raise Refused(403, "Wrong name or password.")
+            self._wrong_somewhere(login)
+            raise Wrong("Wrong name or password.")
         self._forgive(address, login)
         return row["id"]
 

@@ -3,6 +3,13 @@
 The server and the desk box share one version number and are released together. Up to 0.6 they were only counted for the box,
 as "revision 6" and so on; the numbers here are the same ones with 0. in front.
 
+## 0.8.6 "Heads Up"
+- Once a mail server is set up, everyone needs a code from their email on browsers boB doesn't know yet, unless an admin switches that off under People. Whoever has no address yet is asked for one when they sign in.
+- Whoever keeps guessing is blocked: after ten wrong passwords or codes from one address, it can't sign in for an hour, then longer each time. Admins see blocked addresses under People. Someone else's wrong guesses no longer keep you out.
+- boB tells you when a movie or show you asked for is ready to watch, and also when a request was turned down. Desk boxes say it aloud, between 8 in the morning and 10 at night.
+- "Hey Bob, good morning" gets you the weather, today's reminders and what's new in the library.
+- The Android app rings reminders and shows that news as notifications when it isn't open, also without a connection. It looks for new ones every 15 minutes and whenever you leave the app.
+
 ## 0.8.5 "Are You Sure You Are You"
 - Everyone can add their email address, on the Main tab of Settings. boB sends a code there to check it's theirs. Admins give new people one, once a mail server is set up.
 - Signing in can take a code from your email, on browsers and phones boB doesn't know yet. Each person can turn that on, or an admin can for everyone. Desk boxes don't need one. There are backup codes for when no email comes.

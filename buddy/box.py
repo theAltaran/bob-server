@@ -395,8 +395,8 @@ class Box:
             self._ringing = bool(data)
             if not data and self._alarm and self._state == "talking":
                 await self._hush()  # stopped from somewhere else
-        elif event == "msg" and data["who"] == "alarm":
-            self._talks.put_nowait((data["id"], True))
+        elif event == "msg" and (data["who"] == "alarm" or data.get("aloud")):
+            self._talks.put_nowait((data["id"], data["who"] == "alarm"))
 
     async def _play(self, name: str) -> None:
         path = _SHOW / f"{name}.bin"

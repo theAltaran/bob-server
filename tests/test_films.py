@@ -37,7 +37,7 @@ class Net:
     """Seerr, pretending."""
 
     def __init__(self):
-        self.asked, self.sent, self.fail, self.status = [], [], None, 2
+        self.asked, self.sent, self.fail, self.status, self.new, self.now = [], [], None, 2, [], {}
         self.sessions, self.may, self.password, self.signed = set(), 32, PASSWORD, 0
 
     def __call__(self, url, cookie, data=None, timeout=15):
@@ -62,12 +62,14 @@ class Net:
         if path == "/request":
             self.sent.append(data)
             return 201, {"status": self.status}, ""
+        if path.startswith("/media?"):
+            return 200, {"results": self.new}, ""
         if path.startswith("/search"):
             query = module.plain(urllib.parse.unquote(path.partition("query=")[2]).split(" year:")[0])
             return 200, {"results": [t for t in THINGS if query in module.plain(t.get("title") or t["name"])]}, ""
         if path.startswith("/person/50/"):
             return 200, {"cast": [t for t in THINGS if t["id"] == 2]}, ""
-        return 200, next((t for t in THINGS if path.split("?")[0] == f"/{t['mediaType']}/{t['id']}"), {}), ""
+        return 200, next(({**t, **({"mediaInfo": self.now[t["id"]]} if t["id"] in self.now else {})} for t in THINGS if path.split("?")[0] == f"/{t['mediaType']}/{t['id']}"), {}), ""
 
     @staticmethod
     def error(code, message=""):
@@ -117,7 +119,7 @@ def test_he_asks_which_one(talk, net):
     assert talk.say("Hey Bob, can you find me a movie?").startswith("Sure. What's the movie called?")
     assert talk.say("Dune", title="Dune") == ("I found a few: Dune, the 2021 movie with Timothée Chalamet; Dune, the 1984 movie with Kyle MacLachlan. Which one?")
     assert net.sent == []
-    assert "requested Dune, the 1984 movie. It'll show up" in talk.say("the one with Kyle MacLachlan")
+    assert "requested Dune, the 1984 movie. I'll tell you when it's in Jellyfin." in talk.say("the one with Kyle MacLachlan")
     assert net.sent == [{"mediaType": "movie", "mediaId": 2}]
 
 
@@ -183,7 +185,7 @@ def test_their_own_name_for_the_library(talk, net):
     for text in ("is Heat on myFlix?", "do we have Heat on my flicks", "Is Heat on My Flix?"):
         assert "you already have Heat, the 1995 movie with Al Pacino. It's in myFlix." in talk.say(text, title="Heat"), text
     talk.say("add the movie Lights Out to myflix", about=False)  # the title is only "Lights Out"
-    assert "It'll show up in myFlix" in talk.say("yes")
+    assert "I'll tell you when it's in myFlix" in talk.say("yes")
     talk.say("hello", about=False)
     assert "myFlix library" in talk.told and "Jellyfin" not in talk.told
 

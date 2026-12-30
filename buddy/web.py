@@ -20,9 +20,10 @@ from html import escape
 from pathlib import Path
 
 from buddy import VERSION, VERSION_NAME
-from buddy.accounts import KEY_PERMISSIONS, PERMISSIONS, REMEMBER, Refused, Who
+from buddy.accounts import KEY_PERMISSIONS, PERMISSIONS, REMEMBER, Refused, Who, Wrong
 from buddy.box import Box
 from buddy.ears import MAX_SECONDS, RATE
+from buddy.guard import visitor
 
 log = logging.getLogger("buddy.web")
 
@@ -165,6 +166,8 @@ class Web:
             raise _HttpError(404, "not found")
         if method == "GET" and path in _SCRIPTS:
             return await self._respond(writer, 200, "text/javascript", _SCRIPTS[path].read_bytes())
+        if (method, path) == ("GET", "/upcoming"):
+            return await self._json(writer, 200, self._hub.upcoming(who))
         if (method, path) == ("GET", "/account"):
             return await self._json(writer, 200, self._account(who))
         tried = re.fullmatch(r"/voices/([\w-]{1,80})/([\d.]{1,5})", path, re.ASCII)
@@ -180,10 +183,10 @@ class Web:
     async def _post(self, who: Who | None, path: str, headers, data: dict, writer) -> None:
         """What only people, in a browser, can do."""
         accounts, hub = self._hub.accounts, self._hub
-        address = str((writer.get_extra_info("peername") or ("?",))[0])
+        address = visitor(str((writer.get_extra_info("peername") or ("?",))[0]), headers.get("x-real-ip", ""))
         # Password checks are slow on purpose, so they run beside the event loop.
         if path == "/setup":
-            token = await asyncio.to_thread(accounts.setup, _text(data, "code"), _text(data, "name"), _text(data, "password"), address)
+            token = await self._guarded(address, accounts.setup, _text(data, "code"), _text(data, "name"), _text(data, "password"), address)
             return await self._json(writer, 200, {"ok": True}, _cookie(headers, token, True))
         if path.startswith("/login"):
             return await self._login(path, headers, data, address, writer)
@@ -278,6 +281,10 @@ class Web:
             hub.signin.set_everyone(who, data.get("on") is True)
         elif path == "/people/door":
             hub.signin.set_door(who, data.get("on") is True)
+        elif path == "/people/unblock":
+            if not who.admin:
+                raise _HttpError(403, "Only an admin can do that.")
+            hub.guard.forgive(_text(data, "address"))
         elif path == "/people/change":
             person = _id(data)
             await asyncio.to_thread(lambda: accounts.change_person(who, person, permissions=data.get("permissions"),
@@ -291,6 +298,15 @@ class Web:
         else:
             raise _HttpError(404, "not found")
         await self._json(writer, 200, reply, extra)
+
+    async def _guarded(self, address: str, step, *data):
+        guard = self._hub.guard
+        guard.check(address)
+        try:
+            return await asyncio.to_thread(step, *data)
+        except Wrong:
+            guard.wrong(address)
+            raise
 
     async def _login(self, path: str, headers, data: dict, address: str, writer) -> None:
         """Getting in, one step at a time: see signin.py."""
@@ -306,7 +322,7 @@ class Web:
             "/login/new": (signin.sign_up, lambda: (_text(data, "name"), _text(data, "email"), _text(data, "password"))),
             "/login/join": (signin.join, lambda: (_text(data, "ticket"), _text(data, "code"), known)),
         }[path]
-        got = await asyncio.to_thread(step, *wanted())
+        got = await self._guarded(address, step, *wanted())
         token, seen = got.pop("token", ""), got.pop("known", "")
         if "joined" in got:
             self._hub.tell_admins(f"{got.pop('joined')} just made an account. The Sign up button is still on: you can switch it off in Settings, under People.")
@@ -319,7 +335,7 @@ class Web:
         accounts = self._hub.accounts
         return {"version": VERSION, "id": who.user, "name": who.name, "admin": who.admin, "permissions": sorted(who.permissions), "all": PERMISSIONS,
                 "deviceAll": {k: v for k, v in KEY_PERMISSIONS.items() if who.can(k)}, "keys": accounts.keys(who), "versionName": VERSION_NAME, "boxes": [b for b in self._hub.boxes_known() if who.admin or b["user"] == who.user], "home": self._hub.home(who), **self._hub.likes(who),
-                "email": self._hub.signin.about(who.user), "door": self._hub.signin.open_door(), "people": self._hub.people() if who.admin else None, "ai": self._hub.ai(who), "movies": self._hub.seerr.on(), "links": self._hub.links(who)}
+                "email": self._hub.signin.about(who.user), "door": self._hub.signin.open_door(), "blocked": self._hub.guard.blocked() if who.admin else None, "people": self._hub.people() if who.admin else None, "ai": self._hub.ai(who), "movies": self._hub.seerr.on(), "links": self._hub.links(who)}
 
     async def _wake(self, who, headers, reader, writer) -> None:
         """A WebSocket: microphone sound comes in, "hey" and "stop" go out."""

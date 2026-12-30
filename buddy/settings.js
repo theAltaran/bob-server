@@ -395,6 +395,16 @@ const Settings = (() => {
     pass.input.minLength = 10; mail.input.maxLength = 200; mail.input.required = me.email.can;
     list.push(more("Add a person", form([name, mail, pass, ...Object.values(can)], "Add", () =>
       act("/people", { name: name.input.value, email: mail.input.value, password: pass.input.value, permissions: ticked(can) }, "Added. Tell them their name and password. They can change it here."))));
+    if (me.blocked.length) {
+      const item = el("div", "item");
+      item.append(el("strong", "", "Blocked addresses"), el("small", "", "Too many wrong passwords or codes came from here, so nobody there can sign in for now. Unblock it if that was one of you."));
+      for (const b of me.blocked) {
+        const row = el("div", "row");
+        row.append(el("span", "", `${b.address}, until ${when(b.until)}`), button("Unblock", () => act("/people/unblock", { address: b.address }, "Unblocked.")));
+        item.append(row);
+      }
+      list.push(item);
+    }
     $("setPeople").replaceChildren(rules, ...list);
   }
   async function load() {

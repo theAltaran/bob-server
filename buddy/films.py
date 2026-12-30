@@ -185,7 +185,7 @@ class Films:
             return f"I couldn't find {what}{' ' + clues if clues else ''}. What else do you know: another title, the year, or someone in it?", "Hmm.", "confused"
         if len(options) == 1:
             item = options[0]
-            already = _already(item, self._seerr.library())
+            already = self._already(item)
             if already:
                 return already
             self._wait("confirm", known, options)
@@ -196,7 +196,7 @@ class Films:
     # --- the request itself ---
 
     def _take(self, item: dict, known: dict) -> Said:
-        already = _already(item, self._seerr.library())
+        already = self._already(item)
         if already:
             return already
         if item["kind"] == "movie":
@@ -211,6 +211,13 @@ class Films:
             return f"{item['title']} has {len(missing)} seasons{some}. Do you want all of them, the latest, or a certain one?", "Binge time.", "curious"
         return self._request(item, picked)
 
+    def _already(self, item: dict) -> Said | None:
+        said = _already(item, self._seerr.library())
+        if said and item["kind"] == "movie" and item["state"] == "asked":
+            self._seerr.await_it(item, [], self._user)
+            return said[0].replace("It'll show up", "I'll tell you when it's").replace(" once it's downloaded.", "."), *said[1:]
+        return said
+
     def _request(self, item: dict, seasons: list[int]) -> Said:
         if item["kind"] == "tv":
             left = [s for s in seasons if s in item["missing"]]
@@ -222,7 +229,7 @@ class Films:
         waits = self._seerr.request(item, seasons, self._user)
         self.scene = "write"
         part = "" if item["kind"] == "movie" else ", " + ("every season" if len(seasons) > 1 and seasons == item["seasons"] else _count(seasons))
-        return (f"Done, I requested {_name(item, short=True)}{part}. " + ("An admin has to approve it first." if waits else f"It'll show up in {self._seerr.library()} once it's downloaded."),
+        return (f"Done, I requested {_name(item, short=True)}{part}. " + ("An admin has to approve it first. " if waits else "") + f"I'll tell you when it's in {self._seerr.library()}.",
                 "Popcorn's on.", "happy")
 
 

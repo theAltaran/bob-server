@@ -348,3 +348,16 @@ async def test_he_listens_for_the_answer_to_his_own_question(desk, monkeypatch):
     await speak(box)
     await until(lambda: buddy.brain.dropped and box.states()[-1] == "idle")
     assert replies == ["Still there?"]
+
+
+async def test_news_is_said_aloud_by_day_only(desk, monkeypatch):
+    buddy, _, box = desk
+    clock = datetime.now().astimezone()
+    await until(lambda: buddy.hub.boxes)
+    monkeypatch.setattr(buddy, "now", lambda: clock.replace(hour=23))
+    buddy.tell("Dune is ready.")
+    await asyncio.sleep(0.5)
+    assert "talking" not in box.states()
+    monkeypatch.setattr(buddy, "now", lambda: clock.replace(hour=12))
+    buddy.tell("Dune is ready.")
+    await until(lambda: "talking" in box.states() and box.sound)

@@ -115,16 +115,38 @@ class Weather:
 
     def report(self, store: Store) -> str:
         """The weather where this person is, in words. Raises WeatherError."""
+        return self._told(store, _words)
+
+    def brief(self, store: Store) -> str:
+        """The same in a sentence or two, for the briefing."""
+        return self._told(store, _brief)
+
+    def _told(self, store: Store, words) -> str:
         place = self._place(store)
         with self._lock:
             at, got = self._reports.get((place["lat"], place["lon"]), (0.0, None))
         if got is None or time.monotonic() - at >= _FRESH:
             got = self._get(self._shared.setting("weather_key"), place)
         try:
-            return _words(got, place["place"])
+            return words(got, place["place"])
         except (KeyError, IndexError, TypeError, ValueError, AttributeError) as exc:
             log.exception("could not read the weather")
             raise WeatherError("Pirate Weather sent something I can't read.") from exc
+
+
+def _brief(got: dict, place: str) -> str:
+    known = lambda block, name: isinstance(block.get(name), (int, float)) and block[name] > -900
+    now, today = got["currently"], got["daily"]["data"][0]
+    sky = str(now.get("summary") or "").strip().lower()
+    out = [f"It's {round(now['temperature'])} degrees in {place.rpartition(',')[0] or place}{': ' + sky if sky else ''}."]
+    ends = [f"a {word} of {round(today[name])}" for word, name in (("high", "temperatureHigh"), ("low", "temperatureLow")) if known(today, name)]
+    chance = round(today["precipProbability"] * 100) if known(today, "precipProbability") else 0
+    wet = today.get("precipType") if today.get("precipType") in ("rain", "snow", "sleet", "ice") else "rain or snow"
+    if ends or chance >= 20:
+        out.append("Today has " + ", and ".join(filter(None, (" and ".join(ends), f"a {chance}% chance of {wet}" if chance >= 20 else ""))) + ".")
+    titles = list(dict.fromkeys(str(a.get("title") or "")[:100] for a in got.get("alerts", [])))
+    out += [f"Careful, there's an official alert: {title}." for title in titles[:2] if title]
+    return " ".join(out)
 
 
 def _words(got: dict, place: str) -> str:

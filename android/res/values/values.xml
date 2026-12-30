@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
   <color name="back">#0d1512</color>
+  <color name="mood">#58c98b</color>
   <string name="change">Change address</string>
   <style name="Bob" parent="android:Theme.Material.NoActionBar">
     <item name="android:windowBackground">@color/back</item>

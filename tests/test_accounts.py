@@ -97,7 +97,7 @@ async def test_only_admins_manage_people(site):
     assert body((await request(port, "GET", "/account", headers=sam))[1])["people"] is None
     for path, data in [("/people", {"name": "Eve", "password": PASSWORD}), ("/people/change", {"id": user, "admin": True}),
                        ("/people/change", {"id": 1, "password": PASSWORD}), ("/people/delete", {"id": 1}), ("/account/keys", {"name": "x"}),
-                       ("/people/email", {"id": 1, "email": "eve@example.com"}), ("/people/codes", {"on": True}), ("/people/door", {"on": True})]:
+                       ("/people/email", {"id": 1, "email": "eve@example.com"}), ("/people/codes", {"on": True}), ("/people/door", {"on": True}), ("/people/unblock", {"address": "x"})]:
         assert (await request(port, "POST", path, data, headers=sam))[0] == 403, path
     for path, data, status in [("/people/delete", {"id": 1}, 409), ("/people/change", {"id": 1, "admin": False}, 409), ("/people", {"name": "sAm", "password": PASSWORD}, 409),
                                ("/people", {"name": "Eve", "password": "short"}, 400), ("/people", {"name": "<b>", "password": PASSWORD}, 400),
