@@ -21,7 +21,8 @@ folder to a machine with Docker, set `DATA_DIR` to its new place, and start it. 
 preferably a non-admin user's long-lived token. In Home Assistant, expose devices under Settings > Voice assistants > Expose.
 The token is stored unencrypted in the memory file in `DATA_DIR`, and is never shown again or sent to a browser.
 
-**The AI.** An admin picks it in Settings > AI, for everyone: Ollama (its address as seen from inside the container, so not 127.0.0.1, and a model
+**The AI.** An admin sets it up in Settings > AI, and picks the default with Active. Once both kinds are set up, everyone else can pick between them on their Main tab, so with an
+OpenAI key saved anyone here can spend on it. The two are Ollama (its address as seen from inside the container, so not 127.0.0.1, and a model
 it has already pulled) or OpenAI (an API key and a model). A new choice is tried before it's saved, and the lists of models are updated once a day. With OpenAI, the text of what people say, recent chat
 and what boB remembers about them is sent there; sound never is. The key is stored unencrypted in the memory file in `DATA_DIR`, and is
 never shown again or sent to a browser.
@@ -55,6 +56,14 @@ The two kinds side by side, 3.5" and 2.8":
 
 (These are what the box's own drawing code makes, in a drawn frame, not photos.)
 
+**Movies and shows** come through [Seerr](https://seerr.dev). Make a local user for boB there, then an admin gives Seerr's address, as seen from inside the
+container, and that user's email and password in Settings > Connections. Then everyone can say things like "find me the movie Dune" or "get season 2 of Fargo".
+Nothing is requested before a yes or a clear pick. All requests come from that one user, so its permissions in Seerr decide whether they need approval first, and
+its limits count for everyone together. boB's log says who asked.
+
+**Email.** Also under Connections: a mail server (SMTP), its username and password, and the address to send from. Only the test uses it so far. The connection
+is always encrypted. Like the other keys, both passwords are stored unencrypted in the memory file, and are never shown again.
+
 **Devices.** Settings > Your devices makes a key for one device. It's shown once; only a hash of it is stored. A device acts as
 you in chat, but can't open settings, and can't use Home Assistant unless you tick it. Send the key with every request:
 
@@ -63,7 +72,7 @@ you in chat, but can't open settings, and can't use Home Assistant unless you ti
 | Under `/api/v1/` | |
 |---|---|
 | `GET me` | whose key this is, what it may do, boB's version, and whether voice, ears and wake word are on |
-| `POST ask` `{"text", "unsure"}` | waits for the answer: `{"id", "ok", "reply", "face", "thought", "scene"}` |
+| `POST ask` `{"text", "unsure"}` | waits for the answer: `{"id", "ok", "reply", "face", "thought", "scene", "asks"}`. `asks`: he's waiting for an answer |
 | `POST send` `{"text", "unsure"}` | the same without waiting; the answer arrives in `events` |
 | `GET events` | live updates (Server-Sent Events): `hello`, `msg`, `busy`, `face`, `scene`, `ringing` (what the alarm is about, or "" once stopped) |
 | `POST quiet` `{}` | stop a ringing alarm, or never mind what boB just asked |

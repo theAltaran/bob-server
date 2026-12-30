@@ -54,9 +54,22 @@ const Settings = (() => {
     const zone = choice("Time zone, for reminders and the time of day", [...zones].sort().map(z => [z, z.replaceAll("_", " ") + (z === mine ? " (this browser's)" : "")]), me.timezone);
     zone.input.onchange = () => act("/account/timezone", { zone: zone.input.value }, "Time zone changed.");
     $("setMain").replaceChildren(el("p", "status", `Signed in as ${me.name}${me.admin ? " (admin)" : ""} · boB ${me.version}${me.versionName && ` “${me.versionName}”`}`), out,
-      el("p", "status", `boB thinks with ${me.ai.name}, ${me.ai.model}.` + (me.ai.name === "OpenAI" ? " What you say to him, and what he remembers about you, is sent to OpenAI." : "")), zone, weather(),
+      brain(), zone, weather(), ...(me.movies ? [movies()] : []),
       more("Change password", form([old, fresh], "Change password", () =>
         act("/account/password", { old: old.input.value, new: fresh.input.value }, "Password changed. Your other browsers were signed out."))));
+  }
+  // Which AI, for one person. An admin's is the default itself, under AI.
+  function brain() {
+    const ai = me.ai, sent = " What you say to him, and what he remembers about you, is sent to OpenAI.";
+    if (me.admin) return el("p", "status", `boB thinks with ${ai.name}, ${ai.model}.` + (ai.name === "OpenAI" ? sent : ""));
+    const box = el("div", "stack"), title = { Ollama: `${ai.owner}'s server`, OpenAI: "OpenAI" }, known = Object.entries(ai.all);
+    if (known.length > 1) {
+      const pick = choice("What boB thinks with", [["", `The usual (now ${title[ai.default]})`], ...known.map(([p, label]) => [p, title[label]])], ai.picked);
+      pick.input.onchange = () => act("/account/ai", { provider: pick.input.value }, "Saved. boB uses that from your next message.");
+      box.append(pick);
+    }
+    box.append(el("p", "status", ai.now === "OpenAI" ? "boB thinks with OpenAI." + sent : `boB thinks on ${title.Ollama}.`));
+    return box;
   }
   function weather() {
     const now = me.weather, ready = now.key && now.zip, item = el("div", "item");
@@ -79,6 +92,11 @@ const Settings = (() => {
       item.append(change);
       if (now.key && me.admin) item.append(button("Forget the key", () => confirm("Forget the Pirate Weather key? Nobody's boB can check the weather without it.") && act("/account/weather/key/delete", {}, "Forgotten.")));
     }
+    return item;
+  }
+  function movies() {
+    const item = el("div", "item");
+    item.append(el("strong", "", "Movies and shows"), el("small", "", "Ask things like “find me the movie Dune” or “get season 2 of Fargo”. boB checks which one you mean before he requests it."));
     return item;
   }
   function voice() {
@@ -173,7 +191,7 @@ const Settings = (() => {
           for (const [p, a] of Object.entries(actives)) { a.input.disabled = false; a.input.checked = p === now.provider; }
           return say(err.message, true);
         }
-        await load(); say(me.ai.provider === provider ? `Saved. Everyone's boB thinks with ${me.ai.name}, ${me.ai.model}.` : `Saved. Tick Active to use it.`);
+        await load(); say(me.ai.provider === provider ? `Saved. boB thinks with ${me.ai.name}, ${me.ai.model}.` : `Saved. Tick Active to make it the default.`);
       };
       const active = actives[provider] = check("Active", using, () => save(true));
       active.input.type = "radio"; active.input.name = "ai"; active.input.checked = using; active.input.setAttribute("aria-label", `Use ${title}`);
@@ -191,9 +209,49 @@ const Settings = (() => {
       await load(); say("Key saved." + (me.ai.provider === "openai" ? "" : " Now pick a model and tick Active."));
     })];
     if (now.openai.key) keys.push(button("Forget the key", () => confirm("Forget the OpenAI key?" + (now.provider === "openai" ? " boB goes back to Ollama." : "")) && act("/ai/key/delete", {}, "Forgotten.")));
-    $("setAi").replaceChildren(el("p", "status", `Everyone's boB thinks with ${now.name}, ${now.model}.`),
+    $("setAi").replaceChildren(el("p", "status", `The default is ${now.name}, ${now.model}: you and everyone new get that. Once both are set up, other people can pick between them on their Main tab.`),
       card("ollama", "Ollama", "Runs on your own network. Nothing you say is sent to an AI company.", [], () => url.input.value, [url]),
       card("openai", "OpenAI", "Usually smarter, but it costs money for each message, on your OpenAI account. What people type or say to boB (as text), recent chat and what he remembers about them is sent to OpenAI. Get a key at platform.openai.com, under API keys. A ChatGPT subscription doesn't include this.", keys, () => "", []));
+  }
+  // --- other servers, for everyone's boB ---
+  function links() {
+    show("s-links", me.links);
+    if (!me.links) return;
+    const typed = (label, value, hint, most) => {
+      const row = input(label, "text", "off"); row.input.maxLength = most; row.input.value = value; row.input.placeholder = hint;
+      row.input.autocapitalize = "off"; row.input.spellcheck = false; return row;
+    };
+    const send = async (path, data, done) => {  // and keep what was typed if it fails
+      say("Checking…");
+      try { await post(path, data); } catch (err) { return say(err.message, true); }
+      await load(); say(done);
+    };
+    const card = (title, about, ...rest) => { const item = el("div", "item"); item.append(el("strong", "", title), el("small", "", about), ...rest); return item; };
+    const s = me.links.seerr, m = me.links.mail;
+    const url = typed("Address", s.url, "http://192.168.1.20:5055", 300), email = typed("Email of the Seerr user", s.email, "bob@example.com", 250), word = secret("Seerr password", s.password);
+    word.input.maxLength = 500; word.input.autocomplete = "new-password";
+    const seerr = card("Movies and shows (Seerr)", "Everyone here can then ask boB for movies and shows. Make a local user for boB in Seerr, under Users. All requests come from that user, so that's where you choose whether they need your approval, and how many are allowed.",
+      ...(s.password ? [el("small", "", `Signed in as ${s.name}`)] : []),
+      form([url, email, word], s.password ? "Save" : "Connect", async () => {
+        say("Checking…");
+        try { await post("/links/seerr", { url: url.input.value, email: email.input.value, password: word.input.value }); } catch (err) { return say(err.message, true); }
+        await load(); const { name, waits } = me.links.seerr, now = ["movies", "shows"].filter(w => !waits.includes(w));
+        say(`Saved. Requests come from ${name}. ` + (!waits.length ? "They're approved right away." : !now.length ? "They wait for your approval in Seerr." : `Requests for ${now[0]} are approved right away, and ${waits[0]} wait for your approval in Seerr.`));
+      }));
+    if (s.password) seerr.append(button("Disconnect", () => confirm("Disconnect Seerr? Nobody can ask boB for movies without it.") && act("/links/seerr/delete", {}, "Disconnected.")));
+    const host = typed("Mail server (SMTP)", m.host, "smtp.zoho.com", 253), port = typed("Port", String(m.port), "465", 5), user = typed("Username", m.user, "you@example.com", 200),
+      pass = secret("Password", m.password), from = typed("Send from", m.sender, "you@example.com", 200);
+    port.input.inputMode = "numeric"; pass.input.maxLength = 500; pass.input.autocomplete = "new-password";
+    const mail = card("Email", "For later: boB doesn't send any email yet, except the test below. The connection is always encrypted. Port 465 and 587 both work with most providers.",
+      form([host, port, user, pass, from], "Save", () => send("/links/mail", { host: host.input.value, port: port.input.value.trim(), user: user.input.value, password: pass.input.value, sender: from.input.value }, "Saved. The mail server accepted that. Send a test to be sure.")));
+    if (m.password) {
+      const to = typed("Send a test to", m.sender, "you@example.com", 200);
+      mail.append(form([to], "Send test", async () => {
+        say("Sending…");
+        try { await post("/links/mail/test", { to: to.input.value }); say("Sent. Check that inbox, and its spam folder."); } catch (err) { say(err.message, true); }
+      }), button("Forget email settings", () => confirm("Forget the mail server and its password?") && act("/links/mail/delete", {}, "Forgotten.")));
+    }
+    $("setLinks").replaceChildren(seerr, mail);
   }
   // --- desk boxes ---
   const level = b => !b ? "" : b.percent === null ? "No battery" : `Battery about ${b.percent}% (${b.volts.toFixed(2)} V)`;
@@ -292,10 +350,10 @@ const Settings = (() => {
     if (r.status === 401) return location.reload();
     if (!r.ok) throw new Error("Couldn't load your settings.");
     me = await r.json();
-    account(); voice(); character(); home(); ai(); devices(); people();
+    account(); voice(); character(); home(); ai(); links(); devices(); people();
   }
   $("openSettings").onclick = () => { say(""); open($("s-main")); box.showModal(); load().catch(err => say(err.message, true)); };
   $("closeSettings").onclick = () => box.close();
-  box.onclose = () => { $("setMain").replaceChildren(); $("setDevices").replaceChildren(); $("setHome").replaceChildren(); $("setAi").replaceChildren(); };  // don't leave a new key or a typed token on the page
+  box.onclose = () => { $("setMain").replaceChildren(); $("setDevices").replaceChildren(); $("setHome").replaceChildren(); $("setAi").replaceChildren(); $("setLinks").replaceChildren(); };  // don't leave a new key or a typed token on the page
   return { load, changed };
 })();

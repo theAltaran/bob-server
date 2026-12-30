@@ -12,9 +12,10 @@ import re
 import time
 from datetime import datetime
 
-from buddy import battery, personality
+from buddy import battery, films, personality
 from buddy.home import Home, is_order, is_rule, needs_asking, request_in, scene_for, seen, worth_rephrasing
 from buddy.mind import BrainError, Mind
+from buddy.seerr import Seerr, SeerrError
 from buddy.store import Store, best_match, words
 from buddy.weather import Weather, WeatherError, about_weather
 from buddy.when import parse_repeat, parse_when, say_when
@@ -34,8 +35,6 @@ _UNDERSTAND_SCHEMA = {
     },
     "required": ["intent", "subject", "items", "list", "facts"],
 }
-#: The same, for someone who has the weather switched on.
-_WEATHER_SCHEMA = {**_UNDERSTAND_SCHEMA, "properties": {**_UNDERSTAND_SCHEMA["properties"], "intent": {"type": "string", "enum": [*INTENTS, "weather"]}}}
 _CHAT_SCHEMA = {
     "type": "object",
     "properties": {
@@ -96,6 +95,11 @@ _WEATHER_EXAMPLES = [
     ("do I need a jacket tomorrow?", {"intent": "weather", "subject": "", "items": [], "list": "", "facts": []}),
     ("remind me to bring an umbrella at 8", {"intent": "add_reminder", "subject": "bring an umbrella", "items": [], "list": "", "facts": []}),
 ]
+_FILMS = "\n- find_media: wants a movie or TV show found, requested, downloaded or added. Not for talking about one, or asking what's good."
+_FILMS_EXAMPLES = [
+    ("can you get Fargo for me?", {"intent": "find_media", "subject": "Fargo", "items": [], "list": "", "facts": []}),
+    ("I watched a great movie last night", {"intent": "chat", "subject": "", "items": [], "list": "", "facts": []}),
+]
 _FOLLOW_UP = 600  # seconds after a weather answer in which "and on Friday?" is likely about it too
 
 _REPHRASE_SCHEMA = {"type": "object", "properties": {"request": {"type": "string"}}, "required": ["request"]}
@@ -111,6 +115,9 @@ _HOUSE_ON = ("You are connected to the user's Home Assistant, but only a direct 
              "\"turn off the bar lamp\". This message didn't reach it, so never say you changed or checked a device, and never "
              "promise to do or avoid something with devices later. If asked for that, say you can't set rules by chatting.")
 _HOUSE_OFF = "You can't control lights or devices, so never say you did."
+_FILMS_ON = ("You can request movies and shows for the user's Jellyfin library when they say something like \"find me the movie Dune\". You didn't for this "
+             "message, so never say you found, requested or downloaded one, or that one is or isn't in the library.")
+_FILMS_OFF = "You can't find or download movies or shows, so never say you did."
 _YES = re.compile(r"\W*(yes|yeah|yep|yup|sure|ok|okay|do it|go ahead|please do|correct|that['’]s right)\b(?!.*\b(no|not|don['’]t|but)\b)", re.I)
 _NO = re.compile(r"\W*(no|nope|nah|don['’]t|stop|cancel|never ?mind)\b", re.I)
 
@@ -144,7 +151,7 @@ def _another_day(text: str) -> bool:
 
 
 class Brain:
-    def __init__(self, store: Store, mind: Mind, *, name: str, home: Home | None = None, weather: Weather | None = None) -> None:
+    def __init__(self, store: Store, mind: Mind, *, name: str, home: Home | None = None, weather: Weather | None = None, seerr: Seerr | None = None) -> None:
         self.store, self._mind, self.name = store, mind, name
         self._weather, self._weather_at = weather, -_FOLLOW_UP  # when it last came up
         self.scene = ""  # what the stick figures should act out for the last message, see show.js
@@ -153,18 +160,22 @@ class Brain:
         self._link = home
         self.home: Home | None = None  # the house, while answering someone who is allowed to use it
         self._confirm: str | None = None  # something in the house, waiting for a yes
+        self._films = films.Films(seerr, lambda *a: self._ask(*a), store.user) if seerr else None
 
     def _ask(self, messages: list[dict], schema: dict, temperature: float) -> dict:
-        return self._mind.ask(messages, schema, temperature)
+        return self._mind.ask(messages, schema, temperature, who=self.store)
 
     # --- call 1: what do they want? ---
 
     def understand(self, text: str) -> dict:
-        weather = self._has_weather()
-        messages = [{"role": "system", "content": _UNDERSTAND.replace("\n- chat:", _WEATHER + "\n- chat:") if weather else _UNDERSTAND}]
-        for said, meant in _EXAMPLES + (_WEATHER_EXAMPLES if weather else []):
+        # What this person has switched on.
+        more = [("weather", _WEATHER, _WEATHER_EXAMPLES)] * self._has_weather() + [("find_media", _FILMS, _FILMS_EXAMPLES)] * self._has_films()
+        intent = {"type": "string", "enum": [*INTENTS, *(name for name, _, _ in more)]}
+        schema = {**_UNDERSTAND_SCHEMA, "properties": {**_UNDERSTAND_SCHEMA["properties"], "intent": intent}}
+        messages = [{"role": "system", "content": _UNDERSTAND.replace("\n- chat:", "".join(line for _, line, _ in more) + "\n- chat:")}]
+        for said, meant in _EXAMPLES + [e for _, _, examples in more for e in examples]:
             messages += [{"role": "user", "content": said}, {"role": "assistant", "content": json.dumps(meant)}]
-        got = self._ask([*messages, {"role": "user", "content": text}], _WEATHER_SCHEMA if weather else _UNDERSTAND_SCHEMA, 0)
+        got = self._ask([*messages, {"role": "user", "content": text}], schema, 0)
         said = words(text)
         # Keep only what the user really said: small models like to fill blanks in from the examples.
         got["items"] = [i.strip() for i in got.get("items", []) if words(i) and words(i) <= said]
@@ -192,7 +203,7 @@ class Brain:
             f"It is {now:%A, %B} {now.day}, {now.year}, {now:%I:%M %p}.\n"
             "You can chat, answer general questions, remember things, set reminders and timers, and keep lists. You "
             f"have no internet, so you can't look up {'' if self._has_weather() else 'weather, '}news or anything live, and you can't see or control the "
-            f"server itself. {self._about_weather(weather)} {_HOUSE_ON if self.home else _HOUSE_OFF} If you don't know, say so.\n"
+            f"server itself. {self._about_weather(weather)} {_HOUSE_ON if self.home else _HOUSE_OFF} {_FILMS_ON if self._has_films() else _FILMS_OFF} If you don't know, say so.\n"
             f"What you know about the user you're talking to:\n{facts}\n"
             "Use these naturally, and never ask for something you already know.\n"
             "thought: your own private aside in the first person, at most six words, not a repeat of the reply. "
@@ -221,6 +232,20 @@ class Brain:
         return {"reply": reply, "thought": str(got.get("thought", "")).strip()[:80],
                 "face": face if face in FACES else "content"}
 
+    def _has_films(self) -> bool:
+        return self._films is not None and self._films.on()
+
+    def _movies(self, step, *said) -> dict | None:
+        """One step of the talk about a movie, as an answer. None if it wasn't about one."""
+        try:
+            done = step(*said)
+        except SeerrError as exc:
+            done = str(exc), "No movie tonight.", "confused"
+        if done is None:
+            return None
+        self._confirm, self.scene = None, self._films.scene  # a later "yes" isn't for the house
+        return {"reply": done[0], "thought": done[1], "face": done[2], "done": True}
+
     def _has_weather(self) -> bool:
         return self._weather is not None and self._weather.on(self.store)
 
@@ -243,7 +268,9 @@ class Brain:
         got = self._answer(message, now)
         if got.pop("done", False) and got["face"] == "happy":
             got["reply"] = " ".join(filter(None, (personality.opener(personality.read(self.store.setting("personality"))), got["reply"])))
-        return {**got, "scene": self.scene}
+        # Whether he's waiting for an answer, even if the last sentence isn't a question.
+        asks = bool(self._waiting or self._asked or self._films and self._films.waiting()) or got["reply"].rstrip(" \"”')*").endswith("?")
+        return {**got, "scene": self.scene, "asks": asks}
 
     def _answer(self, message: dict, now: datetime) -> dict:
         text = message["text"]
@@ -254,6 +281,10 @@ class Brain:
         if waiting and len(text.split()) <= 8 and parse_when(_as_time(text), now):
             reply, thought, face = self._save_reminder(waiting, _as_time(text), now)
             return {"reply": reply, "thought": thought, "face": face, "done": True}
+        if self._films:
+            done = self._movies(self._films.reply, text, bool(message.get("unsure")))
+            if done:
+                return done
         boxes = message.get("boxes", [])
         if battery.asked(text, [b["name"] for b in boxes]):
             reply, thought, face = battery.answer(text, boxes)
@@ -262,6 +293,10 @@ class Brain:
         if done:
             reply, thought, face = done
             return {"reply": reply, "thought": thought, "face": face, "done": True}
+        tried = self._has_films() and films.wants(text)
+        done = self._movies(self._films.start, text) if tried else None  # before the house: "Lights Out" is a movie
+        if done:
+            return done
         done = self._house(text, bool(message.get("unsure")), message.get("home") is True)
         if done:
             reply, thought, face = done
@@ -276,6 +311,10 @@ class Brain:
         if done:
             reply, thought, face = done
             return {"reply": reply, "thought": thought, "face": face, "done": True}
+        if got.get("intent") == "find_media" and self._has_films() and not tried:
+            done = self._movies(self._films.start, text)
+            if done:
+                return done
         weather, asks = "", got.get("intent") == "weather"
         if self._has_weather() and (asks or about_weather(text) or recent):
             try:
@@ -294,6 +333,8 @@ class Brain:
     def drop(self) -> None:
         """They said "never mind" to whatever was asked last."""
         self._waiting = self._asked = self._confirm = None
+        if self._films:
+            self._films.drop()
 
     def _incomplete(self, text: str, now: datetime) -> tuple[str, str, str] | None:
         """A request that leaves out what it's about: ask, and remember what the answer is for."""

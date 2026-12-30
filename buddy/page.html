@@ -223,6 +223,7 @@ summary { cursor: pointer; font-size: .9rem; color: var(--dim); } details form {
     <button type="button" role="tab" id="s-personality" aria-controls="setPersonality">Personality</button>
     <button type="button" role="tab" id="s-home" aria-controls="setHome">Home Assistant</button>
     <button type="button" role="tab" id="s-ai" aria-controls="setAi">AI</button>
+    <button type="button" role="tab" id="s-links" aria-controls="setLinks">Connections</button>
     <button type="button" role="tab" id="s-devices" aria-controls="setDevices">Devices</button>
     <button type="button" role="tab" id="s-people" aria-controls="setPeople">People</button>
   </div>
@@ -231,6 +232,7 @@ summary { cursor: pointer; font-size: .9rem; color: var(--dim); } details form {
   <div class="stack" role="tabpanel" id="setPersonality" aria-labelledby="s-personality"></div>
   <div class="stack" role="tabpanel" id="setHome" aria-labelledby="s-home"></div>
   <div class="stack" role="tabpanel" id="setAi" aria-labelledby="s-ai"></div>
+  <div class="stack" role="tabpanel" id="setLinks" aria-labelledby="s-links"></div>
   <div class="stack" role="tabpanel" id="setDevices" aria-labelledby="s-devices"></div>
   <div class="stack" role="tabpanel" id="setPeople" aria-labelledby="s-people"></div>
 </dialog>
@@ -281,7 +283,7 @@ function addMessage(m, fresh) {
   if (fresh && m.who === "alarm") { speak(m.id, 1000); if (talking) chime(); }
   if (fresh && (m.who === "buddy" || m.who === "notice") && asked) {
     asked--;
-    speak(m.id, 0, byVoice && /\?[^\w.!]*$/.test(m.text));
+    speak(m.id, 0, byVoice && (m.asks || /\?[^\w.!]*$/.test(m.text)));
     byVoice = false;
   }
   log.insertBefore(node, typing);

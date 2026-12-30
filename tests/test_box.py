@@ -314,8 +314,8 @@ async def test_other_boxes_stop_ringing_while_one_listens(desk, monkeypatch):
 
 async def test_he_listens_for_the_answer_to_his_own_question(desk, monkeypatch):
     buddy, port, box = desk
-    replies = ["Goodnight.", "And then?", "What about? \U0001f60a"]
-    monkeypatch.setattr(buddy.brain, "answer", lambda message, now: {"reply": replies.pop(), "thought": "", "face": "curious"})
+    replies = ["Goodnight.", "And then? A year helps too.", "What about? \U0001f60a"]
+    monkeypatch.setattr(buddy.brain, "answer", lambda message, now: {"reply": (said := replies.pop()), "thought": "", "face": "curious", "asks": "too." in said})
     box.tap()
     await until(lambda: box.states() == ["listening"])
     await speak(box)

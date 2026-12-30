@@ -49,7 +49,7 @@ def net(monkeypatch):
 
 def test_env_is_only_read_the_first_time(tmp_path, net):
     store = Store(tmp_path / "b.db")
-    assert Mind(store, "http://a:1", "one").about(True)["ollama"] == {"url": "http://a:1", "model": "one"}
+    assert Mind(store, "http://a:1", "one").about()["ollama"] == {"url": "http://a:1", "model": "one"}
     mind = Mind(store, "http://b:2", "two")
     assert mind.ask([], {}, 0) == {"reply": "hi"} and net.asked[-1][0] == "http://a:1/api/chat" and net.asked[-1][1]["model"] == "one"
 
@@ -65,7 +65,7 @@ async def test_switching_and_back(site, net, caplog):
     status, raw = await pick("openai", "o3")
     assert status == 400 and "key first" in raw
     status, raw = await ai("/ai/key", key="sk-wrong-key")
-    assert status == 400 and "doesn't accept that key" in raw and "Nothing was changed" in raw and not mind.about(True)["openai"]["key"]
+    assert status == 400 and "doesn't accept that key" in raw and "Nothing was changed" in raw and not mind.about()["openai"]["key"]
     assert (await ai("/ai/key", key=KEY))[0] == 200
     raw = (await account())[1]
     now = body(raw)["ai"]
@@ -73,20 +73,20 @@ async def test_switching_and_back(site, net, caplog):
     assert now["models"]["openai"]["names"] == ["o3", "gpt-6-luna", "gpt-4o-mini"]
     assert (await pick("openai", ""))[0] == 400
     assert (await pick("openai", "o3", False))[0] == 200
-    assert mind.about(True)["provider"] == "ollama" and mind.about(True)["openai"]["model"] == "o3"
+    assert mind.about()["provider"] == "ollama" and mind.about()["openai"]["model"] == "o3"
     assert (await pick("openai", "gpt-6-luna"))[0] == 200
-    assert net.asked[-1][2] == KEY and mind.about(False) == {"name": "OpenAI", "model": "gpt-6-luna"}
+    assert net.asked[-1][2] == KEY and mind.about()["name"] == "OpenAI" and mind.about()["model"] == "gpt-6-luna"
     assert (await ai("/ai/key", key="sk-wrong-key"))[0] == 400
     assert mind.ask([], {}, 0) and net.asked[-1][2] == KEY  # still the one that works
     net.fail = (500, "x")
-    assert (await pick("ollama", "big:8b"))[0] == 400 and mind.about(True)["provider"] == "openai"
+    assert (await pick("ollama", "big:8b"))[0] == 400 and mind.about()["provider"] == "openai"
     net.fail = None
     assert (await pick("ollama", "big:8b"))[0] == 200
     assert not net.asked[-1][2]  # OpenAI's key isn't for Ollama
-    assert mind.about(True)["openai"] == {"model": "gpt-6-luna", "key": True}  # still there to go back to
+    assert mind.about()["openai"] == {"model": "gpt-6-luna", "key": True}  # still there to go back to
     assert (await pick("openai", "o3"))[0] == 200
     assert (await ai("/ai/key/delete"))[0] == 200
-    now = mind.about(True)
+    now = mind.about()
     assert now["provider"] == "ollama" and now["openai"] == {"model": "", "key": False} and "openai" not in now["models"]
     assert KEY not in caplog.text and "sk-wrong" not in caplog.text
 
@@ -108,7 +108,7 @@ def test_looks_for_new_models_once_a_day(tmp_path, net, monkeypatch):
     now[0] += 2 * 3600
     mind.look()
     assert [a[0] for a in net.asked] == ["http://a:1/api/tags", "https://api.openai.com/v1/models"]
-    got = mind.about(True)
+    got = mind.about()
     assert got["model"] == "one" and got["models"]["ollama"] == {"at": now[0], "names": ["big:8b", "small:3b"]}
 
 
@@ -117,7 +117,7 @@ async def test_only_admins(site, net):
     _, sam = await add(port, "Sam")
     for path in ("/ai", "/ai/models", "/ai/key", "/ai/key/delete"):
         assert (await request(port, "POST", path, {"provider": "openai", "url": "", "key": KEY, "model": "o3"}, headers=sam))[0] == 403
-    assert body((await request(port, "GET", "/account", headers=sam))[1])["ai"] == {"name": "Ollama", "model": "small:3b"}
+    assert body((await request(port, "GET", "/account", headers=sam))[1])["ai"] == {"now": "Ollama", "picked": "", "default": "Ollama", "all": {"ollama": "Ollama"}, "owner": "Al"}
     assert net.asked == []
 
 
@@ -155,3 +155,37 @@ def test_nonsense_answers(tmp_path, net, answer):
     net.answer = answer
     with pytest.raises(BrainError):
         Mind(Store(tmp_path / "b.db"), "http://a:1", "one").ask([], {}, 0)
+
+
+async def test_people_pick_their_own(site, net):
+    buddy, port = site
+    mind = buddy.hub.mind
+    sam_id, sam = await add(port, "Sam")
+    view = buddy.store.view(sam_id)
+    pick = lambda provider, headers=sam: request(port, "POST", "/account/ai", {"provider": provider}, headers=headers)
+    ai = lambda path, **data: request(port, "POST", path, data)
+    model = lambda who: (mind.ask([], {}, 0, who=who), net.asked[-1][1]["model"])[1]
+    assert (await pick("openai"))[0] == 400  # not set up
+    await ai("/ai/key", key=KEY)
+    assert (await pick("openai"))[0] == 400  # no model yet
+    await ai("/ai", provider="openai", url="", model="o3", active=False)
+    assert model(view) == "small:3b"
+    assert (await pick("openai"))[0] == 200 and (await pick("elsewhere"))[0] == 400
+    assert model(view) == "o3" and model(buddy.store) == "small:3b"  # only theirs
+    raw = (await request(port, "GET", "/account", headers=sam))[1]
+    assert body(raw)["ai"] == {"now": "OpenAI", "picked": "openai", "default": "Ollama", "all": {"ollama": "Ollama", "openai": "OpenAI"}, "owner": "Al"}
+    assert "o3" not in raw and "small:3b" not in raw and "11434" not in raw and KEY not in raw
+    await pick("ollama")
+    await ai("/ai", provider="openai", url="", model="o3", active=True)
+    assert model(view) == "small:3b"  # kept what they picked
+    await pick("")
+    assert model(view) == "o3"  # follows the default
+    _, kim = await add(port, "Kim")
+    assert body((await request(port, "GET", "/account", headers=kim))[1])["ai"]["now"] == "OpenAI"  # new people too
+    await pick("openai")
+    await ai("/ai/key/delete")
+    assert model(view) == "small:3b"  # it's gone, so the default
+    assert (await pick("ollama", None))[0] == 400  # an admin's is the default itself
+    await pick("ollama")
+    await ai("/people/change", id=sam_id, admin=True)
+    assert view.setting("ai_choice") == ""

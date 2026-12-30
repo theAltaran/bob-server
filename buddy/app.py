@@ -28,7 +28,9 @@ from buddy.brain import Brain, BrainError
 from buddy.fleet import Fleet
 from buddy.floor import Floor
 from buddy.home import Home, connected, protected, tidy_address
+from buddy.mail import Mail
 from buddy.mind import Mind
+from buddy.seerr import Seerr
 from buddy.store import Store
 from buddy.weather import Weather
 from buddy.web import Web
@@ -87,8 +89,9 @@ class Buddy:
         self.store.delete(table, row_id)
         self.broadcast("state", self.state())
 
-    def say(self, who: str, text: str) -> dict:
-        message = self.store.add_message(who, text)
+    def say(self, who: str, text: str, asks: bool = False) -> dict:
+        """`asks`: he's waiting for an answer, so whatever says this aloud should listen for one."""
+        message = {**self.store.add_message(who, text), **({"asks": True} if asks else {})}
         self.broadcast("msg", message)
         return message
 
@@ -136,7 +139,7 @@ class Buddy:
                 shown = self.say("buddy", "Okay, I've stopped it.")
                 self.react("happy", "Peace and quiet.")
                 if not answer.done():
-                    answer.set_result({"id": shown["id"], "ok": True, "reply": shown["text"], **self._look(), "scene": ""})
+                    answer.set_result({"id": shown["id"], "ok": True, "reply": shown["text"], **self._look(), "asks": False, "scene": ""})
                 self._set_busy(not self._inbox.empty())
                 continue
             self.react("thinking", "…", 600)
@@ -151,7 +154,7 @@ class Buddy:
                 shown = self.say("notice", "Something went wrong in my head. Try saying that another way.")
                 self.react("confused", "ouch")
             else:
-                shown = self.say("buddy", got["reply"])
+                shown = self.say("buddy", got["reply"], got.get("asks", False))
                 if got.get("scene"):
                     self.broadcast("scene", got["scene"])
                 if got["thought"]:
@@ -159,7 +162,7 @@ class Buddy:
                 self.react(got["face"], got["thought"])
                 self.broadcast("state", self.state())
             if not answer.done():
-                answer.set_result({"id": shown["id"], "ok": shown["who"] == "buddy", "reply": shown["text"], **self._look(),
+                answer.set_result({"id": shown["id"], "ok": shown["who"] == "buddy", "reply": shown["text"], **self._look(), "asks": shown.get("asks", False),
                                    "scene": self.brain.scene if shown["who"] == "buddy" else ""})
             self._set_busy(not self._inbox.empty())
 
@@ -203,12 +206,13 @@ class Hub:
     """Everyone's boBs, and what they share: the accounts, the web server, the voice and the ears."""
 
     def __init__(self, store: Store, make_brain: Callable[[Store], Brain], *, mind: Mind, weather: Weather, name: str, voice: "voices.Voices | None" = None,
-                 ears: "hearing.Ears | None" = None, wake: "waking.Wake | None" = None, domains: tuple[str, ...] = ()) -> None:
+                 ears: "hearing.Ears | None" = None, wake: "waking.Wake | None" = None, seerr: Seerr | None = None, domains: tuple[str, ...] = ()) -> None:
         self.accounts = Accounts(store)
         self.floor, self.fleet = Floor(), Fleet(store)
         self.boxes: set = set()  # the desk boxes connected now
         self._batteries: dict[int, tuple[deque[int], int]] = {}  # by key: the last few millivolts, and when
         self.mind, self.weather, self.voice, self.ears, self.wake = mind, weather, voice, ears, wake
+        self.seerr, self.mail = seerr or Seerr(store), Mail(store, name)
         self.web = Web(self, name=name, domains=domains)
         self._store, self._make_brain = store, make_brain
         self._buddies: dict[int, tuple[Buddy, asyncio.Task]] = {}
@@ -276,6 +280,24 @@ class Hub:
         if key.strip() and not who.admin:
             raise Refused(403, "Only an admin can change the key.")
         self.weather.save(self._store.view(who.user), zip_code, on, key)
+
+    def ai(self, who: Who) -> dict:
+        """What Settings may show: an admin gets everything but the key, anyone else only their own choice."""
+        if who.admin:
+            return self.mind.about()
+        owner = next((p["name"] for p in self.accounts.people() if p["admin"]))
+        return {**self.mind.choice(self._store.view(who.user)), "owner": owner}
+
+    def choose_ai(self, who: Who, provider: str) -> None:
+        self.mind.choose(self._store.view(who.user), provider)
+
+    def now_admin(self, user: int) -> None:
+        """Admins pick the default itself, so a choice from before would only confuse."""
+        self._store.view(user).set_setting("ai_choice", "")
+
+    def links(self, who: Who) -> dict | None:
+        """The servers an admin connected, without their keys and passwords. Nobody else hears where they are."""
+        return {"seerr": self.seerr.about(), "mail": self.mail.about()} if who.admin else None
 
     async def try_voice(self, voice: str, speed: str) -> bytes | None:
         if self.voice is None or voice not in self.voice.labels() or speed not in voices.SPEEDS:
@@ -471,8 +493,8 @@ def main() -> None:
     if len(sys.argv) == 3 and sys.argv[1] == "reset-password":
         return _reset_password(store, sys.argv[2])
     mind = Mind(store, env.get("OLLAMA_URL", "http://127.0.0.1:11434"), env.get("OLLAMA_MODEL", "qwen2.5:3b"))
-    weather = Weather(store)
-    hub = Hub(store, lambda view: Brain(view, mind, name=_NAME, home=connected(view), weather=weather), mind=mind, weather=weather, name=_NAME, voice=voices.load("voices", env.get("BUDDY_DEFAULT_VOICE", "").strip() or "en_US-ryan-medium"),
-              ears=hearing.load("ears"), wake=waking.load("wake"),
+    weather, seerr = Weather(store), Seerr(store)
+    hub = Hub(store, lambda view: Brain(view, mind, name=_NAME, home=connected(view), weather=weather, seerr=seerr), mind=mind, weather=weather, name=_NAME, voice=voices.load("voices", env.get("BUDDY_DEFAULT_VOICE", "").strip() or "en_US-ryan-medium"),
+              ears=hearing.load("ears"), wake=waking.load("wake"), seerr=seerr,
               domains=tuple(d.strip(" .") for d in env.get("BUDDY_DOMAINS", "").lower().split(",") if d.strip(" .")))
     asyncio.run(hub.run("0.0.0.0", _PORT))

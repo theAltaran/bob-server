@@ -3,6 +3,12 @@
 The server and the desk box share one version number and are released together. Up to 0.6 they were only counted for the box,
 as "revision 6" and so on; the numbers here are the same ones with 0. in front.
 
+## 0.8.3
+- Ask boB for a movie or show ("find me the movie Dune") and he looks it up in Seerr, asks which one you mean, by year or who's in it, and which seasons, and then requests it for Jellyfin. He also says when it's already there or on its way. An admin connects Seerr once, in Settings under Connections, with a Seerr user for boB; after that everyone can ask.
+- An admin can set up a mail server under Connections too. It's for later: boB only sends a test email so far.
+- People who aren't admins can pick what boB thinks with, on the Main tab: the server's own AI or OpenAI, once an admin has set up both. Until they pick, they get the admin's choice, also when that changes. They no longer see which model it is.
+- How to put boB on a desk box with a web browser: `box/INSTALL.md`.
+
 ## 0.8.2
 - boB can check the weather with Pirate Weather: right now, the coming hours, the week and official alerts. An admin adds the key in Settings, on the Main tab. Each person has their own zip code, and can switch it off.
 - Settings shows stars where a key or token is saved, so it's clear there is one. The real one still never leaves the server.

@@ -214,6 +214,10 @@ class Web:
         elif path == "/account/home/delete":
             hub.forget_home(who)
             hub.use_home(who.user)
+        elif path == "/account/ai":
+            if who.admin:
+                raise _HttpError(400, "You're an admin: pick the default for everyone, under AI.")
+            hub.choose_ai(who, _text(data, "provider"))
         elif path == "/account/weather":
             await asyncio.to_thread(hub.set_weather, who, _text(data, "zip"), data.get("on") is True, _text(data, "key"))
         elif path == "/account/weather/key/delete":
@@ -236,6 +240,21 @@ class Web:
                 await asyncio.to_thread(hub.mind.save, _text(data, "provider"), _text(data, "url"), _text(data, "model"), data.get("active") is True)
             else:
                 reply["models"] = await asyncio.to_thread(hub.mind.models, _text(data, "provider"), _text(data, "url"))
+        elif path.startswith("/links/"):
+            if not who.admin:
+                raise _HttpError(403, "Only an admin can do that.")
+            if path == "/links/seerr":
+                await asyncio.to_thread(hub.seerr.save, _text(data, "url"), _text(data, "email"), _text(data, "password"))
+            elif path == "/links/seerr/delete":
+                hub.seerr.forget()
+            elif path == "/links/mail":
+                await asyncio.to_thread(hub.mail.save, *(_text(data, k) for k in ("host", "port", "user", "password", "sender")))
+            elif path == "/links/mail/delete":
+                hub.mail.forget()
+            elif path == "/links/mail/test":
+                await asyncio.to_thread(hub.mail.test, _text(data, "to"))
+            else:
+                raise _HttpError(404, "not found")
         elif path == "/boxes/send":
             await hub.send_update(who, None if data.get("all") is True else _id(data))
         elif path == "/people":
@@ -244,6 +263,8 @@ class Web:
             person = _id(data)
             await asyncio.to_thread(lambda: accounts.change_person(who, person, permissions=data.get("permissions"),
                                                                    admin=data.get("admin"), password=data.get("password")))
+            if data.get("admin") is True:
+                hub.now_admin(person)
             hub.changed(person)
         elif path == "/people/delete":
             accounts.delete_person(who, _id(data))
@@ -256,7 +277,7 @@ class Web:
         accounts = self._hub.accounts
         return {"version": VERSION, "id": who.user, "name": who.name, "admin": who.admin, "permissions": sorted(who.permissions), "all": PERMISSIONS,
                 "deviceAll": {k: v for k, v in KEY_PERMISSIONS.items() if who.can(k)}, "keys": accounts.keys(who), "versionName": VERSION_NAME, "boxes": [b for b in self._hub.boxes_known() if who.admin or b["user"] == who.user], "home": self._hub.home(who), **self._hub.likes(who),
-                "people": accounts.people() if who.admin else None, "ai": self._hub.mind.about(who.admin)}
+                "people": accounts.people() if who.admin else None, "ai": self._hub.ai(who), "movies": self._hub.seerr.on(), "links": self._hub.links(who)}
 
     async def _wake(self, who, headers, reader, writer) -> None:
         """A WebSocket: microphone sound comes in, "hey" and "stop" go out."""

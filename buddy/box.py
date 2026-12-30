@@ -269,7 +269,7 @@ class Box:
                 else:
                     got = await answer
                     if self._hub.voice:
-                        self._question = got["id"] if _ASKING.search(got["reply"]) else 0
+                        self._question = got["id"] if got["asks"] or _ASKING.search(got["reply"]) else 0
                         self._talks.put_nowait((got["id"], False))
                     else:
                         note = got["reply"]

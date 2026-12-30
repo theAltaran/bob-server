@@ -1,4 +1,4 @@
-"""Which AI boB thinks with: Ollama on your own network, or OpenAI. One choice for everyone, made by an admin in Settings.
+"""Which AI boB thinks with: Ollama on your own network, or OpenAI. An admin sets them up and picks the default; each person may pick the other.
 
 Both are asked the same thing: some messages in, and an object of a given shape out.
 """
@@ -167,20 +167,39 @@ class Mind:
 
     def _use(self) -> None:
         ai = self._read()
-        self._ai = OpenAI(self._store.setting("openai_key"), ai["openai"]["model"]) if ai["provider"] == "openai" else Ollama(**ai["ollama"])
+        key = self._store.setting("openai_key")
+        ais = {"ollama": Ollama(**ai["ollama"]), "openai": OpenAI(key, ai["openai"]["model"])}
+        ready = {"ollama": all(ai["ollama"].values()), "openai": bool(key and ai["openai"]["model"])}
+        # The default, and the other one if it's set up: someone may have picked that.
+        self._ais = {p: ais[p] for p in ais if ready[p] or p == ai["provider"]}
+        self._ai = self._ais[ai["provider"]]
         log.info("thinking with %s, %s", self._ai.label, self._ai.model)
 
-    def ask(self, messages: list[dict], schema: dict, temperature: float, timeout: float = 90) -> dict:
-        return _object(self._ai.ask(messages, schema, temperature, timeout))
+    def _for(self, store: Store | None) -> "Ollama | OpenAI":
+        """The AI this person picked, or the default if they didn't or it's gone."""
+        return self._ais.get(store.setting("ai_choice"), self._ai) if store else self._ai
 
-    def about(self, admin: bool) -> dict:
-        """What Settings may show."""
-        now = {"name": self._ai.label, "model": self._ai.model}
-        if admin:
-            ai, lists = self._read(), self._lists()
-            now.update(provider=ai["provider"], ollama=ai["ollama"], openai={**ai["openai"], "key": bool(self._store.setting("openai_key"))},
-                       models={p: {"at": lists[p]["at"], "names": lists[p]["names"]} for p in lists if lists[p]["from"] == self._source(p, ai)})
-        return now
+    def ask(self, messages: list[dict], schema: dict, temperature: float, timeout: float = 90, who: Store | None = None) -> dict:
+        return _object(self._for(who).ask(messages, schema, temperature, timeout))
+
+    def choose(self, store: Store, provider: str) -> None:
+        """One person's own pick between the ones an admin set up. "" follows the default, whatever that becomes."""
+        if provider and provider not in self._ais:
+            raise Refused(400, "That AI isn't set up here.")
+        store.set_setting("ai_choice", provider)
+
+    def choice(self, store: Store) -> dict:
+        """What someone who isn't an admin may know: no models, addresses or keys."""
+        picked = store.setting("ai_choice")
+        return {"now": self._for(store).label, "picked": picked if picked in self._ais else "", "default": self._ai.label,
+                "all": {p: self._ais[p].label for p in ("ollama", "openai") if p in self._ais}}
+
+    def about(self) -> dict:
+        """What an admin's Settings may show."""
+        ai, lists = self._read(), self._lists()
+        return {"name": self._ai.label, "model": self._ai.model, "provider": ai["provider"], "ollama": ai["ollama"],
+                "openai": {**ai["openai"], "key": bool(self._store.setting("openai_key"))},
+                "models": {p: {"at": lists[p]["at"], "names": lists[p]["names"]} for p in lists if lists[p]["from"] == self._source(p, ai)}}
 
     def _lists(self) -> dict:
         """The models each AI had when we last looked."""
@@ -249,7 +268,7 @@ class Mind:
             raise Refused(400, f"{exc.tell.replace(' ' + _ELSEWHERE, '')} Nothing was changed.") from exc
 
     def save(self, provider: str, url: str, model: str, active: bool) -> None:
-        """Remember this model once it has shown that it works. If `active`, everyone's boB uses it from the next message on."""
+        """Remember this model once it has shown that it works. If `active`, it's the default from the next message on."""
         if not re.fullmatch(r"[\w.:/@-]{1,200}", model, re.ASCII):
             raise Refused(400, "Pick a model first.")
         wanted = self._wanted(provider, url, model)
