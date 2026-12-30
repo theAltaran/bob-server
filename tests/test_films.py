@@ -177,6 +177,17 @@ def test_he_listens_for_the_answer(talk):
     assert asks("hello", about=False) is False
 
 
+def test_their_own_name_for_the_library(talk, net):
+    assert "It's in Jellyfin." in talk.say("do we have the movie Heat?", title="Heat")
+    talk.seerr.save(URL, EMAIL, "", "myFlix")
+    for text in ("is Heat on myFlix?", "do we have Heat on my flicks", "Is Heat on My Flix?"):
+        assert "you already have Heat, the 1995 movie with Al Pacino. It's in myFlix." in talk.say(text, title="Heat"), text
+    talk.say("add the movie Lights Out to myflix", about=False)  # the title is only "Lights Out"
+    assert "It'll show up in myFlix" in talk.say("yes")
+    talk.say("hello", about=False)
+    assert "myFlix library" in talk.told and "Jellyfin" not in talk.told
+
+
 def test_seasons(talk, net):
     assert "Is that the one?" in talk.say("find me the show Severance", title="Severance")
     assert "has 2 seasons. Do you want" in talk.say("yes")
@@ -253,7 +264,7 @@ def test_he_signs_in_again_when_the_session_ends(talk, net):
 
 async def test_settings(site, net, caplog):
     buddy, port = site
-    save = lambda headers=None, **data: request(port, "POST", "/links/seerr", {"url": URL, "email": EMAIL, "password": "", **data}, headers=headers)
+    save = lambda headers=None, **data: request(port, "POST", "/links/seerr", {"url": URL, "email": EMAIL, "password": "", "library": "", **data}, headers=headers)
     account = lambda headers=None: request(port, "GET", "/account", headers=headers)
     assert "Type the password" in (await save())[1]
     assert "not the name" in (await save(email="bob", password=PASSWORD))[1]
@@ -271,8 +282,10 @@ async def test_settings(site, net, caplog):
     net.may = 32
     assert (await save())[0] == 200
     raw = (await account())[1]
-    assert "seerr p" not in raw and body(raw)["links"]["seerr"] == {"url": URL, "email": EMAIL, "name": "bob", "waits": ["movies", "shows"], "password": True} and body(raw)["movies"] is True
+    assert "seerr p" not in raw and body(raw)["links"]["seerr"] == {"url": URL, "email": EMAIL, "name": "bob", "waits": ["movies", "shows"], "library": "", "password": True} and body(raw)["movies"] is True
     assert "Type the password" in (await save(url="http://10.0.0.6:5055"))[1] and "Type the password" in (await save(email="al@example.com"))[1]
+    assert (await save(library="x" * 41))[0] == 400 and (await save(library="a\n{b}"))[0] == 400
+    assert (await save(library=" myFlix "))[0] == 200 and buddy.hub.seerr.library() == "myFlix"
     _, sam = await add(port, "Sam")
     raw = (await account(sam))[1]
     assert body(raw)["links"] is None and body(raw)["movies"] is True and "10.0.0.5" not in raw and EMAIL not in raw

@@ -3,6 +3,9 @@
 The server and the desk box share one version number and are released together. Up to 0.6 they were only counted for the box,
 as "revision 6" and so on; the numbers here are the same ones with 0. in front.
 
+## 0.8.4 "I Seer You"
+- An admin can say what everyone calls the library, in Settings > Connections. boB uses that name instead of Jellyfin, and understands it too: "is Heat on MovieBox?"
+
 ## 0.8.3
 - Ask boB for a movie or show ("find me the movie Dune") and he looks it up in Seerr, asks which one you mean, by year or who's in it, and which seasons, and then requests it for Jellyfin. He also says when it's already there or on its way. An admin connects Seerr once, in Settings under Connections, with a Seerr user for boB; after that everyone can ask.
 - An admin can set up a mail server under Connections too. It's for later: boB only sends a test email so far.

@@ -229,12 +229,13 @@ const Settings = (() => {
     const card = (title, about, ...rest) => { const item = el("div", "item"); item.append(el("strong", "", title), el("small", "", about), ...rest); return item; };
     const s = me.links.seerr, m = me.links.mail;
     const url = typed("Address", s.url, "http://192.168.1.20:5055", 300), email = typed("Email of the Seerr user", s.email, "bob@example.com", 250), word = secret("Seerr password", s.password);
+    const library = typed("What you call your library (optional)", s.library, "Jellyfin", 40); library.input.required = false;
     word.input.maxLength = 500; word.input.autocomplete = "new-password";
     const seerr = card("Movies and shows (Seerr)", "Everyone here can then ask boB for movies and shows. Make a local user for boB in Seerr, under Users. All requests come from that user, so that's where you choose whether they need your approval, and how many are allowed.",
       ...(s.password ? [el("small", "", `Signed in as ${s.name}`)] : []),
-      form([url, email, word], s.password ? "Save" : "Connect", async () => {
+      form([url, email, word, library], s.password ? "Save" : "Connect", async () => {
         say("Checking…");
-        try { await post("/links/seerr", { url: url.input.value, email: email.input.value, password: word.input.value }); } catch (err) { return say(err.message, true); }
+        try { await post("/links/seerr", { url: url.input.value, email: email.input.value, password: word.input.value, library: library.input.value }); } catch (err) { return say(err.message, true); }
         await load(); const { name, waits } = me.links.seerr, now = ["movies", "shows"].filter(w => !waits.includes(w));
         say(`Saved. Requests come from ${name}. ` + (!waits.length ? "They're approved right away." : !now.length ? "They wait for your approval in Seerr." : `Requests for ${now[0]} are approved right away, and ${waits[0]} wait for your approval in Seerr.`));
       }));

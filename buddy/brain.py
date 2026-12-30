@@ -115,7 +115,7 @@ _HOUSE_ON = ("You are connected to the user's Home Assistant, but only a direct 
              "\"turn off the bar lamp\". This message didn't reach it, so never say you changed or checked a device, and never "
              "promise to do or avoid something with devices later. If asked for that, say you can't set rules by chatting.")
 _HOUSE_OFF = "You can't control lights or devices, so never say you did."
-_FILMS_ON = ("You can request movies and shows for the user's Jellyfin library when they say something like \"find me the movie Dune\". You didn't for this "
+_FILMS_ON = ("You can request movies and shows for the user's {library} library when they say something like \"find me the movie Dune\". You didn't for this "
              "message, so never say you found, requested or downloaded one, or that one is or isn't in the library.")
 _FILMS_OFF = "You can't find or download movies or shows, so never say you did."
 _YES = re.compile(r"\W*(yes|yeah|yep|yup|sure|ok|okay|do it|go ahead|please do|correct|that['’]s right)\b(?!.*\b(no|not|don['’]t|but)\b)", re.I)
@@ -203,7 +203,7 @@ class Brain:
             f"It is {now:%A, %B} {now.day}, {now.year}, {now:%I:%M %p}.\n"
             "You can chat, answer general questions, remember things, set reminders and timers, and keep lists. You "
             f"have no internet, so you can't look up {'' if self._has_weather() else 'weather, '}news or anything live, and you can't see or control the "
-            f"server itself. {self._about_weather(weather)} {_HOUSE_ON if self.home else _HOUSE_OFF} {_FILMS_ON if self._has_films() else _FILMS_OFF} If you don't know, say so.\n"
+            f"server itself. {self._about_weather(weather)} {_HOUSE_ON if self.home else _HOUSE_OFF} {_FILMS_ON.replace("{library}", self._films.library()) if self._has_films() else _FILMS_OFF} If you don't know, say so.\n"
             f"What you know about the user you're talking to:\n{facts}\n"
             "Use these naturally, and never ask for something you already know.\n"
             "thought: your own private aside in the first person, at most six words, not a repeat of the reply. "
@@ -293,7 +293,7 @@ class Brain:
         if done:
             reply, thought, face = done
             return {"reply": reply, "thought": thought, "face": face, "done": True}
-        tried = self._has_films() and films.wants(text)
+        tried = self._films is not None and self._films.wants(text)
         done = self._movies(self._films.start, text) if tried else None  # before the house: "Lights Out" is a movie
         if done:
             return done

@@ -244,7 +244,7 @@ class Web:
             if not who.admin:
                 raise _HttpError(403, "Only an admin can do that.")
             if path == "/links/seerr":
-                await asyncio.to_thread(hub.seerr.save, _text(data, "url"), _text(data, "email"), _text(data, "password"))
+                await asyncio.to_thread(hub.seerr.save, _text(data, "url"), _text(data, "email"), _text(data, "password"), _text(data, "library"))
             elif path == "/links/seerr/delete":
                 hub.seerr.forget()
             elif path == "/links/mail":

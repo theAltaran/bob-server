@@ -64,6 +64,9 @@ class Films:
     def on(self) -> bool:
         return self._seerr.on()
 
+    def library(self) -> str:
+        return self._seerr.library()
+
     def waiting(self) -> bool:
         return self._open is not None
 
@@ -74,11 +77,22 @@ class Films:
         self._open = {"step": step, "known": known, "options": list(options), **more}
         self._until = time.monotonic() + _PATIENCE
 
+    def wants(self, text: str) -> bool:
+        return self.on() and wants(self._known(text))
+
+    def _known(self, text: str) -> str:
+        """Their own name for the library as "jellyfin", so it isn't taken for part of a title. "myFlix" is often heard as "my flicks"."""
+        name = re.sub(r"[^a-z0-9]", "", self._seerr.library().lower())
+        if len(name) < 3:
+            return text
+        spelled = r"[\s-]?".join(name.removesuffix("flix")) + (r"[\s-]?fli(?:x|cks|ks|cs)" if name.endswith("flix") else "")
+        return re.sub(rf"\b{spelled}\b", "jellyfin", text, flags=re.I)
+
     # --- a new request ---
 
     def start(self, text: str) -> Said | None:
         """Someone wants a movie or show. None if it turns out they don't."""
-        self.scene, self._open = "", None
+        self.scene, self._open, text = "", None, self._known(text)
         said = set(re.findall(r"\w+", text.lower()))
         kind = "movie" if said & {"movie", "movies", "film", "films"} else "tv" if said & {"show", "shows", "series", "season", "seasons", "sitcom"} else ""
         known = {"kind": kind, "title": "", "year": 0, "actor": "", "seasons": text if "season" in text.lower() else "", "skip": set()}
@@ -94,7 +108,7 @@ class Films:
     def reply(self, text: str, unsure: bool = False) -> Said | None:
         """None if nothing was asked, or they moved on to something else."""
         self.scene = ""
-        now, self._open = self._open, None
+        now, self._open, text = self._open, None, self._known(text)
         if now is None or not self.on() or time.monotonic() > self._until:
             return None
         step, known, options = now["step"], now["known"], now["options"]
@@ -171,7 +185,7 @@ class Films:
             return f"I couldn't find {what}{' ' + clues if clues else ''}. What else do you know: another title, the year, or someone in it?", "Hmm.", "confused"
         if len(options) == 1:
             item = options[0]
-            already = _already(item)
+            already = _already(item, self._seerr.library())
             if already:
                 return already
             self._wait("confirm", known, options)
@@ -182,7 +196,7 @@ class Films:
     # --- the request itself ---
 
     def _take(self, item: dict, known: dict) -> Said:
-        already = _already(item)
+        already = _already(item, self._seerr.library())
         if already:
             return already
         if item["kind"] == "movie":
@@ -208,7 +222,7 @@ class Films:
         waits = self._seerr.request(item, seasons, self._user)
         self.scene = "write"
         part = "" if item["kind"] == "movie" else ", " + ("every season" if len(seasons) > 1 and seasons == item["seasons"] else _count(seasons))
-        return (f"Done, I requested {_name(item, short=True)}{part}. " + ("An admin has to approve it first." if waits else "It'll show up in Jellyfin once it's downloaded."),
+        return (f"Done, I requested {_name(item, short=True)}{part}. " + ("An admin has to approve it first." if waits else f"It'll show up in {self._seerr.library()} once it's downloaded."),
                 "Popcorn's on.", "happy")
 
 
@@ -223,13 +237,13 @@ def _count(seasons: list[int]) -> str:
     return f"season {names[0]}" if len(names) == 1 else "seasons " + ", ".join(names[:-1]) + " and " + names[-1]
 
 
-def _already(item: dict) -> Said | None:
+def _already(item: dict, library: str) -> Said | None:
     if item["kind"] == "tv" and not item["seasons"] and not item["state"]:
         return f"{_name(item)} doesn't have any seasons out yet, so I can't request it.", "Too early.", "content"
     if item["state"] == "here":
-        return f"Good news, you already have {_name(item)}. It's in Jellyfin.", "Already here.", "happy"
+        return f"Good news, you already have {_name(item)}. It's in {library}.", "Already here.", "happy"
     if item["state"] == "asked" or item["kind"] == "tv" and not item["missing"]:
-        return f"{_name(item)} has already been requested. It'll show up in Jellyfin once it's downloaded.", "On its way.", "content"
+        return f"{_name(item)} has already been requested. It'll show up in {library} once it's downloaded.", "On its way.", "content"
     if item["state"] == "blocked":
         return f"{_name(item)} is on Seerr's blocklist, so I can't request it.", "Off limits.", "content"
     return None

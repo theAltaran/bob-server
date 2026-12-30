@@ -67,10 +67,14 @@ class Seerr:
     def on(self) -> bool:
         return bool(self._saved())
 
+    def library(self) -> str:
+        """What people here call the place the movies end up in."""
+        return self._saved().get("library") or "Jellyfin"
+
     def about(self) -> dict:
         """What an admin's Settings may show. Not the password."""
         got = self._saved()
-        return {"url": got.get("url", ""), "email": got.get("email", ""), "name": got.get("name", ""), "waits": got.get("waits") or [], "password": bool(got)}
+        return {"url": got.get("url", ""), "email": got.get("email", ""), "name": got.get("name", ""), "waits": got.get("waits") or [], "library": got.get("library", ""), "password": bool(got)}
 
     @staticmethod
     def _sign_in(at: dict) -> tuple[dict, str]:
@@ -79,7 +83,7 @@ class Seerr:
             raise ValueError("no session")
         return _fetch(at["url"] + "/api/v1/auth/me", cookie, None, 10)[1], cookie
 
-    def save(self, address: str, email: str, password: str) -> None:
+    def save(self, address: str, email: str, password: str, library: str = "") -> None:
         """Changes nothing unless it works. Slow, so run it beside the event loop."""
         url, email, old = tidy_address(address, 5055), email.strip(), self._saved()
         if url is None:
@@ -90,6 +94,9 @@ class Seerr:
             if (old.get("url"), old.get("email")) != (url, email):  # a saved password is never sent anywhere else
                 raise Refused(400, "Type the password too.")
             password = old["password"]
+        library = " ".join(library.split())
+        if len(library) > 40 or not re.fullmatch(r"[\w .,&'’!+-]*", library):
+            raise Refused(400, "Keep that name under 40 letters, without unusual signs.")
         if len(password) > 500:
             raise Refused(400, "That password is too long.")
         try:
@@ -125,7 +132,7 @@ class Seerr:
         waits = [what for what, bit in (("movies", _APPROVED_MOVIE), ("shows", _APPROVED_SHOW)) if not always and not may & bit]  # for approval
         with self._lock:
             self._session = cookie
-            self._shared.set_setting("seerr", json.dumps({**new, "name": name, "waits": waits}))
+            self._shared.set_setting("seerr", json.dumps({**new, "name": name, "waits": waits, "library": library}))
 
     def forget(self) -> None:
         with self._lock:

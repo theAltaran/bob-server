@@ -59,7 +59,7 @@ The two kinds side by side, 3.5" and 2.8":
 **Movies and shows** come through [Seerr](https://seerr.dev). Make a local user for boB there, then an admin gives Seerr's address, as seen from inside the
 container, and that user's email and password in Settings > Connections. Then everyone can say things like "find me the movie Dune" or "get season 2 of Fargo".
 Nothing is requested before a yes or a clear pick. All requests come from that one user, so its permissions in Seerr decide whether they need approval first, and
-its limits count for everyone together. boB's log says who asked.
+its limits count for everyone together. boB's log says who asked. If your library has a name of its own, give it there too, and boB uses it instead of "Jellyfin".
 
 **Email.** Also under Connections: a mail server (SMTP), its username and password, and the address to send from. Only the test uses it so far. The connection
 is always encrypted. Like the other keys, both passwords are stored unencrypted in the memory file, and are never shown again.
