@@ -1,12 +1,14 @@
 # bob-server
 
+<img src="docs/desk-box.gif" width="512" alt="boB's face on a desk box, with three stick figures dancing below it">
+
 boB as a web page on a home server: chat, memory, reminders and lists. Python, using a local Ollama model or OpenAI, with a built-in
 voice (Piper, on the processor). Each person picks a voice, a personality and their time zone in Settings.
 It listens with Whisper, also on the processor. The microphone needs an https:// address.
 `wake/` holds the "Hey Bob" and "stop" models.
 
 The code and settings (`.env`) are in this folder. The memory, `buddy.db`, is in `DATA_DIR`:
-`/data/dockerData/bob-server`.
+which you set in `.env`.
 
     docker compose up -d --build     # start, or apply code changes
     docker compose logs -f           # watch the log
@@ -42,6 +44,16 @@ Everyone has their own chat, memory, reminders and lists. New kinds of permissio
 Forgot a password: `docker compose exec bob python -m buddy reset-password NAME`.
 
 Sign in over https:// where you can. Over plain http:// the password crosses your network unencrypted.
+
+**Desk boxes.** To put boB on a Freenove display with a web browser, follow [box/INSTALL.md](box/INSTALL.md). What it does is in [box/README.md](box/README.md).
+
+![Six desk box screens: content, talking, listening, a stick figure show, the battery level, and asking to update](docs/desk-box-screens.png)
+
+The two kinds side by side, 3.5" and 2.8":
+
+![The 3.5 inch and 2.8 inch screens at their relative sizes](docs/desk-box-sizes.png)
+
+(These are what the box's own drawing code makes, in a drawn frame, not photos.)
 
 **Devices.** Settings > Your devices makes a key for one device. It's shown once; only a hash of it is stored. A device acts as
 you in chat, but can't open settings, and can't use Home Assistant unless you tick it. Send the key with every request:

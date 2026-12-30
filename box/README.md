@@ -5,6 +5,8 @@ touch, FNK0104A. It sends sound and taps to boB's
 server, plays what comes back and draws boB. What he does is decided by `buddy/box.py` on the server, so most changes don't
 need the box reloaded.
 
+**Installing it:** see [INSTALL.md](INSTALL.md). It only takes a web browser.
+
 **Using it.** Say "Hey Bob" or tap the screen. When he asks you something,
 just answer: he listens for six seconds. Tap to stop him talking. Slide up or down for volume. Hold for one second to switch
 the microphone off or on. Hold the BOOT button for three seconds to change the Wi-Fi, address or key (or the screen for six, while
