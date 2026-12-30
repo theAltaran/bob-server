@@ -60,6 +60,10 @@ you in chat, but can't open settings, and can't use Home Assistant unless you ti
 | `GET wake` | WebSocket: send samples as binary, get `hey` and `stop` |
 | `GET box` | WebSocket: everything the desk box needs, see `box/README.md` |
 
+**The Android app** (`android/`) is boB's web page with its own icon, so it rarely needs an update when the server gets one. Install `boB-VERSION-android.apk` from a
+release and type the address you open boB with in a browser: the microphone needs an `https://` one. To change the address later, hold the app's icon. "Hey Bob"
+only listens while the app is on screen. `android/build.sh` builds it, and says what it needs. Keep a copy of its signing key: without it, phones refuse updates.
+
 **Tests:**
 
     docker run --rm -v "$PWD":/src:ro -w /src python:3.13-slim sh -c "pip install -q pytest pytest-asyncio numpy && python -m pytest -q -p no:cacheprovider"

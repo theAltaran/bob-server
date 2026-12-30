@@ -15,7 +15,7 @@ BOARD, SMALL = "freenove_esp32-s3_black_3-5in", "freenove_esp32-s3_black_2-8in"
 
 def test_the_programs_are_this_version():
     folder = firmware._FOLDER / VERSION
-    assert sorted(f.name for f in folder.iterdir()) == [f"boB-{VERSION}-{board}-{kind}.bin" for board in sorted(firmware.MODELS) for kind in ("full-0x0", "update-0xe000")]
+    assert sorted(f.name for f in folder.glob("*.bin")) == [f"boB-{VERSION}-{board}-{kind}.bin" for board in sorted(firmware.MODELS) for kind in ("full-0x0", "update-0xe000")]
     for board in firmware.MODELS:  # or run box/tools/release.sh
         assert firmware.program(board) == (folder / f"boB-{VERSION}-{board}-full-0x0.bin").read_bytes()[0x10000:]
     assert firmware.program(BOARD) != firmware.program(SMALL)

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Hold the app's icon to see this. -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+  <shortcut android:shortcutId="change" android:enabled="true" android:icon="@mipmap/icon" android:shortcutShortLabel="@string/change">
+    <intent android:action="io.github.thealtaran.bob.CHANGE" android:targetPackage="io.github.thealtaran.bob" android:targetClass="io.github.thealtaran.bob.Main" />
+  </shortcut>
+</shortcuts>
