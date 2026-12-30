@@ -16,6 +16,7 @@
 #include <freertos/stream_buffer.h>
 
 #include "board.h"
+#include "light.h"
 #include "picture.h"
 #include "setup_page.h"
 #include "version.h"
@@ -35,10 +36,11 @@ static std::atomic<bool> agreed{ false }, updating{ false };  // Update was tapp
 static std::atomic<bool> unproven{ false };  // a new program that hasn't reached boB yet
 static std::atomic<float> level{ 0 };
 static bool sound = false, talking = false;
+static Light light;
 static String why;  // the reason for the last start, for the server's log
 
 // From the network to the screen, and taps the other way.
-enum What { ONLINE, FACE, STATE, SCENE, END, NOTE, BATTERY, OFFER, PROGRESS };
+enum What { LIGHT, TIMER, ONLINE, FACE, STATE, SCENE, END, NOTE, BATTERY, OFFER, PROGRESS };
 struct News { What what; int n; uint8_t* data; char text[160]; };
 static QueueHandle_t news, taps;
 
@@ -171,6 +173,8 @@ static void received(Client& c, uint8_t kind, uint8_t* data, size_t size) {
     String s = d["state"] | "idle";
     tell(STATE, s == "listening" ? LISTENING : s == "working" ? WORKING : s == "talking" ? TALKING : IDLE, d["note"] | "");
   }
+  else if (t == "timer") tell(TIMER, constrain(d["left"] | 0, 0, 90000000));
+  else if (t == "light") tell(LIGHT, constrain(d["bright"] | 100, 1, 100) | (d["show"] | false) << 8, d["idle"] | "");
   else if (t == "battery") tell(BATTERY, constrain(d["percent"] | 0, 0, 100));
   else if (t == "end") tell(END, strcmp(d["scene"] | "", "wheel") == 0);
   else if (t == "hush") { hush = sound; while (hush) delay(2); }
@@ -303,17 +307,30 @@ static State doing = IDLE;
 static void draw() {
   picture.step(millis());
   if (picture.scene_over() && showing) { free(showing); showing = nullptr; }
+  float shine = light.step(millis());
+  if (light.out()) return board::light(0);
   board::frame_start();
   for (int x = 0, i = 0; x < WIDTH; x += board::STRIP, i++) {
     Canvas c{ board::strip(i), x, x + board::STRIP };
     picture.draw(c, rings);
     board::frame_send(c.pixels, board::STRIP);
   }
+  board::light(shine);  // after the picture, or it would first show an old one
 }
 
 static void hear_news() {
   News e;
   while (xQueueReceive(news, &e, 0)) switch (e.what) {
+    case LIGHT: {
+      Light::Idle idle = Light::named(e.text);
+      int bright = e.n & 255;
+      if (e.n >> 8) light.used(millis());  // someone is choosing it now, so show it
+      if (idle == light.idle() && bright == light.bright()) break;
+      light.set(idle, bright);
+      Preferences p;  // kept, so a restart at night isn't bright
+      p.begin("bob", false); p.putUChar("idle", idle); p.putUChar("bright", bright); p.end();
+      break;
+    }
     case ONLINE:
       picture.online(e.n);
       if (static bool said = false; e.n && !said) { said = true; picture.note(why.indexOf("updated from") >= 0 ? "All updated! I'm boB " VERSION " now" : "boB " VERSION); }
@@ -322,11 +339,12 @@ static void hear_news() {
     case FACE: picture.caption(e.text); picture.face((Face)e.n); break;
     case STATE: doing = (State)e.n; talking = e.n == TALKING; picture.state((State)e.n); if (e.text[0]) picture.note(e.text); break;
     case NOTE: coming_wheel = !strcmp(e.text, "wheel"); break;
-    case OFFER: strlcpy(offered, e.text, sizeof offered); asking = true; asked_at = millis(); break;
+    case OFFER: strlcpy(offered, e.text, sizeof offered); light.used(millis()); asking = true; asked_at = millis(); break;
     case PROGRESS:
       picture.updating(e.n);
       if (e.n < 0) picture.note("The update didn't work, so I'm still on " VERSION);
       break;
+    case TIMER: picture.timer(e.n); break;
     case BATTERY: picture.battery(e.n); break;
     case END: if (!e.n || wheel) picture.end_scene(); break;
     case SCENE:
@@ -385,13 +403,15 @@ static bool pressed_button(int x, int y) {
 }
 
 static void fingers() {
-  static bool down = false, slid = false;
+  static bool down = false, slid = false, waking = false;
   static uint32_t from, seen;
   static int start, across, volume;
   int x, y;
   if (updating) { down = false; return; }
   bool now = board::touch(x, y);
   if (now) seen = millis();
+  if (now && !down) waking = light.dark();
+  if (now) light.used(millis());
   if (now && !down) { down = true; slid = false; from = millis(); start = y; across = x; volume = settings.volume; return; }
   if (!down) return;
   if (now) {
@@ -407,6 +427,7 @@ static void fingers() {
   down = false;
   int tap = 0, long_press = 1;
   if (slid) settings.save();
+  else if (waking) {}  // that tap was only to see him
   else if (pressed_button(across, start)) {}
   else if (seen - from > 900) {
     muted = !muted;
@@ -441,6 +462,7 @@ void setup() {
   static const char* const REASONS[] = { "unknown", "power on", "reset pin", "restart", "crash", "interrupt watchdog", "task watchdog", "other watchdog", "deep sleep", "power dip", "sdio" };
   int reason = esp_reset_reason();
   why = reason < 11 ? REASONS[reason] : String(reason);
+  light.set((Light::Idle)min<int>(p.getUChar("idle", 0), Light::ON), p.getUChar("bright", 100));
   if (p.isKey("why")) { why += ", " + p.getString("why"); if (!asked) p.remove("why"); }
   p.end();
   if (asked || !settings.wifi.length() || !settings.key.length()) set_up();
@@ -453,9 +475,13 @@ void setup() {
 }
 
 void loop() {
-  static uint32_t pressed = 0, frames = 0, counted = 0;
+  static uint32_t pressed = 0, frames = 0, counted = 0, alone = 0;
+  static bool woke = false;  // this press of BOOT did
   uint32_t start = millis();
   hear_news();
+  if (doing != IDLE || updating || picture.counting()) light.used(start);
+  if (connected) alone = start;
+  else if (start - alone > 60000 && start - alone < 61000) light.used(start);  // to show what's wrong, unless boB is only restarting
   ask();
   fingers();
   if (unproven && start > 300000) esp_ota_mark_app_invalid_rollback_and_reboot();  // back to the program that worked
@@ -464,13 +490,14 @@ void loop() {
   if (digitalRead(BOOT_BUTTON) || updating) {
     static int tap = 0;
     if (pressed && start - pressed > 60 && !updating) {
-      if (offered[0] && asking) update_now();
+      if (woke) {}
+      else if (offered[0] && asking) update_now();
       else if (offered[0] && doing == IDLE) { asking = true; asked_at = start; }
       else if (!board::touch_points()) xQueueSend(taps, &tap, 0);  // no touch screen: this button is the tap
     }
     pressed = 0;
   }
-  else if (!pressed) pressed = start;
+  else if (!pressed) { pressed = start; woke = light.dark(); light.used(start); }
   else if (start - pressed > 3000) ask_for_setup("BOOT held for setup");
   frames++;
   if (start - counted > 30000) {

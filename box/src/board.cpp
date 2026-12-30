@@ -52,7 +52,6 @@ static void wait_sent() {
 void frame_start() {
   wait_sent();
   digitalWrite(CS, HIGH);
-  digitalWrite(LIGHT, HIGH);  // off until there was a first picture to show
   picture_start();
 }
 
@@ -66,6 +65,12 @@ void frame_send(uint16_t* p, int columns) {
   pixels_out.length = n * 16;
   pixels_out.tx_buffer = p;
   sending = spi_device_queue_trans(spi, &pixels_out, portMAX_DELAY) == ESP_OK;
+}
+
+void light(float percent) {
+  static int last = -1;
+  int on = percent <= 0 ? 0 : constrain((int)(percent * 10.24f + .5f), 4, 1024);  // the least it shows anything at
+  if (on != last) ledcWrite(LIGHT, last = on);
 }
 
 void turned(bool upside_down) { flipped = upside_down; }
@@ -147,6 +152,8 @@ void say(const uint8_t* data, size_t size) { i2s.write(data, size); }
 
 bool begin() {
   screen_begin();
+  ledcAttach(LIGHT, 25000, 10);  // too fast to see or hear
+  ledcWrite(LIGHT, 0);
   pinMode(TOUCH_RESET, OUTPUT); pinMode(TOUCH_INT, INPUT);
   digitalWrite(TOUCH_RESET, LOW); delay(100); digitalWrite(TOUCH_RESET, HIGH); delay(100);
   Wire.begin(SDA_PIN, SCL_PIN, 100000);

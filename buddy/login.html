@@ -52,11 +52,12 @@ input.code { font-size: 1.5rem; font-weight: 650; letter-spacing: .18em; text-al
     <p id="about" role="status" hidden></p>
     <label data-in="setup">Setup code <input id="setupCode" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
     <label data-in="code reset join">Code <input id="code" class="code" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" maxlength="20" inputmode="numeric"></label>
-    <label data-in="login setup new">Name <input id="user" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="32"></label>
+    <label data-in="login setup new">Name <input id="user" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="32"></label>
     <label data-in="forgot">Name or email <input id="who" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="200"></label>
-    <label data-in="email new">Email <input id="email" type="email" autocomplete="email" maxlength="200"></label>
-    <label data-in="login setup new reset"><span id="passwordName">Password</span> <input id="password" type="password" maxlength="200"></label>
-    <label data-in="setup new reset">Password again <input id="again" type="password" autocomplete="new-password" maxlength="200"></label>
+    <label data-in="email new">Email <input id="email" name="email" type="email" autocomplete="email" maxlength="200"></label>
+    <label data-in="login">Password <input id="password" name="password" type="password" autocomplete="current-password" maxlength="200"></label>
+    <label data-in="setup new reset"><span id="freshName">Password</span> <input id="fresh" name="new-password" type="password" autocomplete="new-password" minlength="10" maxlength="200"></label>
+    <label data-in="setup new reset">Password again <input id="again" name="new-password-again" type="password" autocomplete="new-password" maxlength="200"></label>
     <label class="check" data-in="login"><input type="checkbox" id="remember" checked> Keep me signed in here</label>
     <p class="error" id="error" role="alert" hidden></p>
     <button id="go">Sign in</button>
@@ -70,7 +71,9 @@ input.code { font-size: 1.5rem; font-weight: 650; letter-spacing: .18em; text-al
   </form>
 </main>
 <script nonce="__NONCE__">
-const $ = id => document.getElementById(id);
+// Also finds what isn't on the page in this step.
+const named = Object.fromEntries([...document.querySelectorAll("[id]")].map(n => [n.id, n])), $ = id => named[id];
+const every = document.querySelectorAll("[data-in]"), parts = [...$("form").children];
 const STEPS = {  // what each step says, what its button does, and where that goes
   login: ["Hi! Who's there?", "Sign in", "/login"], setup: ["Let's get you set up", "Make my account", "/setup"],
   code: ["Check your email", "Sign in", "/login/code"], email: ["What's your email?", "Send me a code", "/login/email"],
@@ -84,17 +87,20 @@ const tell = text => { $("about").textContent = text; $("about").hidden = !text;
 function go(to, about = "") {
   step = to; complain(""); tell(about);
   [$("title").textContent, $("go").textContent] = STEPS[to];
-  document.querySelectorAll("[data-in]").forEach(n => {
+  every.forEach(n => {
     const on = n.dataset.in.split(" ").includes(to), field = n.querySelector("input:not([type=checkbox])");
     n.hidden = !on; if (field) field.required = on;
   });
+  // A new form for each step, with only its own fields. Otherwise browsers keep treating it as the first one, a sign-in, and
+  // don't offer to make up a password for a new account.
+  const form = $("form").cloneNode(false);
+  form.append(...parts.filter(n => !n.dataset.in || !n.hidden));
+  form.onsubmit = submit;
+  $("form").replaceWith(form); named.form = form;
   if (document.body.dataset.door !== "open") $("toNew").hidden = true;
-  const fresh = ["setup", "new", "reset"].includes(to), pass = $("password");
-  pass.autocomplete = fresh ? "new-password" : "current-password";
-  if (fresh) pass.minLength = 10; else pass.removeAttribute("minlength");
-  $("passwordName").textContent = to === "reset" ? "New password" : "Password";
+  $("freshName").textContent = to === "reset" ? "New password" : "Password";
   $("code").inputMode = "numeric"; $("code").value = "";
-  if (to !== "login") $("again").value = "";
+  if (to !== "new") $("again").value = "";
   document.querySelector("label[data-in]:not([hidden]) input").focus();
 }
 const post = async (path, data) => {
@@ -110,19 +116,19 @@ function waitForCode(reply) {
 }
 const send = {
   login: () => ({ name: $("user").value, password: $("password").value, remember: $("remember").checked }),
-  setup: () => ({ code: $("setupCode").value, name: $("user").value, password: $("password").value }),
+  setup: () => ({ code: $("setupCode").value, name: $("user").value, password: $("fresh").value }),
   code: () => ({ ticket, code: $("code").value }), join: () => ({ ticket, code: $("code").value }), email: () => ({ ticket, email: $("email").value }),
-  forgot: () => ({ who: $("who").value }), reset: () => ({ ticket, code: $("code").value, password: $("password").value }),
-  new: () => ({ name: $("user").value, email: $("email").value, password: $("password").value }),
+  forgot: () => ({ who: $("who").value }), reset: () => ({ ticket, code: $("code").value, password: $("fresh").value }),
+  new: () => ({ name: $("user").value, email: $("email").value, password: $("fresh").value }),
 };
-$("form").onsubmit = async e => {
+async function submit(e) {
   e.preventDefault(); complain("");
-  if (["setup", "new", "reset"].includes(step) && $("password").value !== $("again").value) return complain("Those passwords don't match.");
+  if (["setup", "new", "reset"].includes(step) && $("fresh").value !== $("again").value) return complain("Those passwords don't match.");
   $("go").disabled = true;
   try {
     const reply = await post(STEPS[step][2], send[step]());
     ticket = reply.ticket || ticket;
-    if (step === "forgot") { $("password").value = ""; go("reset", `If that's an account with a confirmed email address, a code is on its way there.${spam} No email? Whoever runs this server can reset your password.`); }
+    if (step === "forgot") { $("fresh").value = ""; go("reset", `If that's an account with a confirmed email address, a code is on its way there.${spam} No email? Whoever runs this server can reset your password.`); }
     else if (reply.next === "email") go("email", "Signing in here takes a code from your email. Where should I send it?");
     else if (reply.next === "code") waitForCode(reply);
     else if (reply.next === "join") go("join", `I sent a code to ${reply.to}.${spam}`);
@@ -132,7 +138,7 @@ $("form").onsubmit = async e => {
     complain(err.message);
   }
   $("go").disabled = false;
-};
+}
 $("resend").onclick = async () => {
   $("resend").disabled = true; complain("");
   try { waitForCode(await post("/login/again", { ticket })); }
@@ -141,8 +147,8 @@ $("resend").onclick = async () => {
 };
 $("backup").onclick = () => { complain(""); tell("Type one of the backup codes you saved. Each works once."); $("code").inputMode = "text"; $("code").focus(); };
 $("toForgot").onclick = () => { $("who").value ||= $("user").value; go("forgot", "I'll email you a code to pick a new one."); };
-$("toNew").onclick = () => { $("password").value = ""; go("new"); };
-$("back").onclick = () => { $("password").value = ""; go("login"); };
+$("toNew").onclick = () => { $("fresh").value = $("again").value = ""; go("new"); };
+$("back").onclick = () => { $("password").value = $("fresh").value = ""; go("login"); };
 go(document.body.dataset.mode);
 </script>
 </body>

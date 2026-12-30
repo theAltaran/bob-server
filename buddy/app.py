@@ -25,7 +25,7 @@ from buddy import voice as voices
 from buddy import wake as waking
 from buddy.accounts import Accounts, Refused, Who
 from buddy.brain import Brain, BrainError
-from buddy.fleet import Fleet
+from buddy.fleet import BRIGHT, IDLE, Fleet
 from buddy.floor import Floor
 from buddy.guard import Guard
 from buddy.home import Home, connected, protected, tidy_address
@@ -73,6 +73,14 @@ class Buddy:
     def state(self) -> dict:
         return {"facts": self.store.facts(), "reminders": self.store.reminders(), "items": self.store.items()}
 
+    def timers(self) -> list[int]:
+        """When each timer rings, the next one first. Desk boxes count down to it."""
+        return [r["due"] for r in self.store.reminders() if r["text"] == "timer"]
+
+    def _changed(self) -> None:
+        self.broadcast("state", self.state())
+        self.broadcast("timers", self.timers())
+
     def snapshot(self) -> dict:
         return {"history": self.store.messages(_HISTORY), "thoughts": self.store.thoughts(60), "state": self.state(),
                 "busy": self._busy, "face": self.face, "ringing": self.ringing,
@@ -89,7 +97,7 @@ class Buddy:
 
     def delete(self, table: str, row_id: int) -> None:
         self.store.delete(table, row_id)
-        self.broadcast("state", self.state())
+        self._changed()
 
     def say(self, who: str, text: str, asks: bool = False) -> dict:
         """`asks`: he's waiting for an answer, so whatever says this aloud should listen for one."""
@@ -168,7 +176,7 @@ class Buddy:
                 if got["thought"]:
                     self.broadcast("thought", self.store.add_thought(got["thought"]))
                 self.react(got["face"], got["thought"])
-                self.broadcast("state", self.state())
+                self._changed()
             if not answer.done():
                 answer.set_result({"id": shown["id"], "ok": shown["who"] == "buddy", "reply": shown["text"], **self._look(), "asks": shown.get("asks", False),
                                    "scene": self.brain.scene if shown["who"] == "buddy" else ""})
@@ -195,7 +203,7 @@ class Buddy:
             self.react("excited", self.ringing)
         if due:
             self.broadcast("ringing", self.ringing)
-            self.broadcast("state", self.state())
+            self._changed()
 
     def rest(self, now: datetime) -> None:
         """Back to the resting face, with the next reminder underneath."""
@@ -404,7 +412,7 @@ class Hub:
                       else "updating" if box and box.updating else "ready" if not sent else "asking" if box else "queued")
             out.append({"id": row["id"], "user": row["user"], "owner": row["owner"], "name": row["name"], "version": row["version"],
                         "model": firmware.MODELS.get(row["model"], row["model"] or "Unknown kind"), "on": box is not None,
-                        "battery": self.battery(row["id"]), "update": update})
+                        "battery": self.battery(row["id"]), "update": update, "idle": row["idle"], "bright": row["bright"]})
         return out
 
     def tell_box(self, key: int) -> None:
@@ -413,6 +421,20 @@ class Hub:
         if got:
             for user in {got["user"], *(p["id"] for p in self.accounts.people() if p["admin"])}:
                 self.web.broadcast(user, "box", got)
+
+    async def set_light(self, who: Who, key: int, idle: str, bright: int) -> None:
+        """How bright one of someone's own boxes is, and what its screen does when nobody needs it."""
+        if not any(b["id"] == key and b["user"] == who.user for b in self.fleet.boxes()):
+            raise Refused(404, "I don't know that box.")
+        if idle not in IDLE or bright not in BRIGHT:
+            raise Refused(400, "Pick one from the list.")
+        self.fleet.set_light(key, idle, bright)
+        for box in [b for b in self.boxes if b.key == key]:
+            try:
+                await box.light(show=True)
+            except OSError:
+                pass  # it gets this when it's back
+        self.tell_box(key)
 
     async def send_update(self, who: Who, key: int | None) -> None:
         """Let one box, or with None every box, have this server's version. Each still asks on its screen first."""

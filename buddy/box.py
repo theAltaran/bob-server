@@ -67,6 +67,8 @@ class Box:
         snapshot = self._hub.snapshot(self._who)
         await self._update("face", snapshot["face"])
         self._ringing = bool(snapshot["ringing"])
+        await self.light()
+        await self._count_down(self._hub.buddy(self._who.user).timers())
         self._hub.boxes.add(self)
         self._hub.floor.microphones += self._listener is not None
         jobs = [asyncio.create_task(job) for job in (self._read(receive), self._watch(updates), self._idle(), self._speaker())]
@@ -85,6 +87,15 @@ class Box:
 
     async def _tell(self, kind: str, **data) -> None:
         await self._send(_TEXT, json.dumps({"t": kind, **data}, ensure_ascii=False).encode())
+
+    async def light(self, show: bool = False) -> None:
+        """Its screen's light. `show`: someone is choosing it now, so it should light up."""
+        await self._tell("light", **self._hub.fleet.light(self.key), show=show)
+
+    async def _count_down(self, timers: list[int]) -> None:
+        """To the first of these on its screen. It counts by itself from there."""
+        left = max(1, round((timers[0] - time.time()) * 1000)) if timers else 0
+        await self._tell("timer", left=left if left <= 86400_000 else 0)
 
     async def _set(self, state: str, note: str = "") -> None:
         self._state = state
@@ -391,6 +402,8 @@ class Box:
             elif self._busy and not data:
                 await self._tell("end", scene="wheel")
             self._busy = data
+        elif event == "timers":
+            await self._count_down(data)
         elif event == "ringing":
             self._ringing = bool(data)
             if not data and self._alarm and self._state == "talking":

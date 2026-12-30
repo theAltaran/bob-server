@@ -23,6 +23,7 @@ from buddy import VERSION, VERSION_NAME
 from buddy.accounts import KEY_PERMISSIONS, PERMISSIONS, REMEMBER, Refused, Who, Wrong
 from buddy.box import Box
 from buddy.ears import MAX_SECONDS, RATE
+from buddy.fleet import BRIGHT, IDLE
 from buddy.guard import visitor
 
 log = logging.getLogger("buddy.web")
@@ -38,7 +39,7 @@ _SCRIPTS = {f"/{name}": Path(__file__).with_name(name) for name in ("mic.js", "s
 _LOGIN = Path(__file__).with_name("login.html")
 _API = "/api/v1/"
 _PUBLIC = {("GET", "/"), ("POST", "/setup"), *(("POST", "/login" + step) for step in ("", "/email", "/again", "/code", "/forgot", "/reset", "/new", "/join"))}  # everything else needs a cookie or a key
-_FOR_DEVICES = {"msg", "busy", "face", "scene", "ringing"}  # devices aren't sent the memory, lists or thoughts
+_FOR_DEVICES = {"msg", "busy", "face", "scene", "ringing", "timers"}  # devices aren't sent the memory, lists or thoughts
 _READ_TIMEOUT = 20.0
 _WRITE_TIMEOUT = 20.0
 _PING_INTERVAL = 15.0
@@ -270,6 +271,8 @@ class Web:
                 raise _HttpError(404, "not found")
         elif path == "/boxes/send":
             await hub.send_update(who, None if data.get("all") is True else _id(data))
+        elif path == "/boxes/light":
+            await hub.set_light(who, _id(data), _text(data, "idle"), data.get("bright") if type(data.get("bright")) is int else 0)
         elif path == "/people":
             email = hub.signin.check_new_address(_text(data, "email") if "email" in data else "")
             person = await asyncio.to_thread(accounts.add_person, who, _text(data, "name"), _text(data, "password"), data.get("permissions", []))
@@ -334,7 +337,7 @@ class Web:
     def _account(self, who: Who) -> dict:
         accounts = self._hub.accounts
         return {"version": VERSION, "id": who.user, "name": who.name, "admin": who.admin, "permissions": sorted(who.permissions), "all": PERMISSIONS,
-                "deviceAll": {k: v for k, v in KEY_PERMISSIONS.items() if who.can(k)}, "keys": accounts.keys(who), "versionName": VERSION_NAME, "boxes": [b for b in self._hub.boxes_known() if who.admin or b["user"] == who.user], "home": self._hub.home(who), **self._hub.likes(who),
+                "deviceAll": {k: v for k, v in KEY_PERMISSIONS.items() if who.can(k)}, "keys": accounts.keys(who), "versionName": VERSION_NAME, "screens": {"idle": IDLE, "bright": BRIGHT}, "boxes": [b for b in self._hub.boxes_known() if who.admin or b["user"] == who.user], "home": self._hub.home(who), **self._hub.likes(who),
                 "email": self._hub.signin.about(who.user), "door": self._hub.signin.open_door(), "blocked": self._hub.guard.blocked() if who.admin else None, "people": self._hub.people() if who.admin else None, "ai": self._hub.ai(who), "movies": self._hub.seerr.on(), "links": self._hub.links(who)}
 
     async def _wake(self, who, headers, reader, writer) -> None:

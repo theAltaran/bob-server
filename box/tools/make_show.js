@@ -38,10 +38,10 @@ function record(svg) {
   for (const [, tag, rest, content] of svg.matchAll(tags)) {
     const a = Object.fromEntries([...rest.matchAll(/([\w-]+)="([^"]*)"/g)].map(m => [m[1], m[2]])), cls = a.class.split(" ");
     const spark = cls.find(c => c.startsWith("spark"));
-    const colour = COLOURS[spark || (cls.includes("say") ? "ink" : cls.some(c => c.startsWith("toy") || c === "glow") ? "toy" : "mood")];
+    const colour = COLOURS[spark || (cls.includes("red") ? "spark0" : cls.includes("say") ? "ink" : cls.some(c => c.startsWith("toy") || c === "glow") ? "toy" : "mood")];
     const width = cls.includes("thin") ? 14 : 26, stroked = cls.includes("stick");
     if (tag === "path" && stroked) for (const l of trace(a.d)) ops.push(Buffer.from([STROKE, colour, width, l.length]), points(l));
-    else if (tag === "path") for (const l of trace(a.d)) ops.push(Buffer.from([FILL, colour, 41, l.length]), points(l));  // .16 see-through
+    else if (tag === "path") for (const l of trace(a.d)) ops.push(Buffer.from([FILL, colour, cls.includes("solid") ? 255 : 41, l.length]), points(l));  // a glow is .16 see-through
     else if (tag === "text") { const t = Buffer.from(content); ops.push(Buffer.from([TEXT, colour, Math.round(a["font-size"] * 10), t.length]), points([[+a.x, +a.y]]), t); }
     else { const rx = +(a.rx ?? a.r), ry = +(a.ry ?? a.r); ops.push(Buffer.from([stroked ? RING : OVAL, colour, stroked ? width : 255, 0]), points([[+a.cx, +a.cy], [rx, ry]])); }
   }

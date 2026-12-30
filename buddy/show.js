@@ -36,6 +36,10 @@ const Show = (() => {
   const SHOTS = [...Array(14).keys()].map(k => ({ by: k % 2, at: .6 + k * .5, low: k % 4 > 1, fly: .75 })).concat([0, 1].map(by => ({ by, at: 7.9, fly: .6, last: true })));
   const HIT = 8.5;
 
+  // The go-kart: parked at first, then across the screen five times. Says where the driver sits and which way they face.
+  const PASSES = [[1.75, .75, 118, 300], [3, .6, 325, -75], [3.9, .55, -75, 325], [4.7, .5, 325, -75], [5.5, .9, -75, 325]];
+  const kart = t => { let at = [118, 1]; for (const [from, secs, a, b] of PASSES) if (t >= from) { const u = clamp((t - from) / secs); at = [mix(a, b, a === 118 ? u * u : u), b > a ? 1 : -1, u < 1]; } return at; };
+
   // --- scenes: marks = where each figure stands; act returns a pose and may move the figure; props draws extras ---
   const SCENES = {
     wave: { marks: [125], secs: 4, act: (i, t) => { const p = stand(t); p[3] = 2.5; p[4] = 2.8 + .5 * S(t * 10); return p; },
@@ -115,6 +119,16 @@ const Show = (() => {
       props: (t, f, g) => { const r = 31, y = g - 6 - r, a = t * 3.4; return `<circle class="stick thin toyline" cx="125" cy="${y}" r="${r}"/>` + [...Array(12).keys()].map(k => { const q = a + k * PI / 6; return line(`M${n(125 + (r - 4) * C(q))} ${n(y + (r - 4) * S(q))}L${n(125 + r * C(q))} ${n(y + r * S(q))}`, "stick thin toyline"); }).join("") + line(`M108 ${g}L125 ${y}L142 ${g}`, "stick thin"); } },
     balloon: { marks: [125], secs: 6.4, stays: true, act: (i, t, f) => { const up = 5.2 * clamp(t - 1.2, 0, 9) ** 2; f.x = f.mark + 7 * S(up / 20); const p = stand(t); p[1] = 2.8; p[2] = 3; if (up > 0) { p[5] = .2 * S(t * 6); p[7] = -.2 * S(t * 6); p[6] = p[5] - .2; p[8] = p[7] - .2; } p[9] = up; return p; },
       props: (t, [f]) => { const [x, y] = f.hands[0]; return line(`M${n(x)} ${n(y)}Q${n(x + 3)} ${n(y - 9)} ${n(x)} ${n(y - 18)}`, "stick thin") + `<ellipse class="toy" cx="${n(x)}" cy="${n(y - 27)}" rx="8" ry="9.5"/>`; } },
+    gokart: { marks: [88], secs: 6.5, act: (i, t, f) => { const [x, dir] = kart(t), k = clamp((t - .4) / .5), sit = ease(k), last = t > 5.4; f.dir = dir; f.x = mix(88, x, sit);
+      const a = stand(t), b = [-.12, 1, 1.5, .9, 1.4, 1.5, 1.2, 1.4, 1.1, 0, 0]; if (last) { b[3] = 2.6 + .3 * S(t * 20); b[4] = 2.8 + .5 * S(t * 20); }
+      const p = a.map((v, j) => mix(v, b[j], sit)); p[9] = 6 * sit + 4 * 16 * k * (1 - k) + (t > 1 ? .5 * S(t * 45) : 0); return p; },
+      props: (t, f, g) => { const [x, d, going] = kart(t), y = g + (t > 1 ? .5 * S(t * 45) : 0), X = v => n(x + d * v), Y = v => n(y - v);
+        const wheel = (at, r) => `<circle class="stick" cx="${X(at)}" cy="${n(g - r)}" r="${r - 1.3}"/>` + [0, 1].map(j => { const a = x / r + j * PI / 2, c = (r - 2) * C(a), e = (r - 2) * S(a); return line(`M${n(x + d * at - c)} ${n(g - r - e)}L${n(x + d * at + c)} ${n(g - r + e)}`, "stick thin"); }).join("");
+        const body = `<path class="solid red" d="M${X(-15)} ${Y(5)}L${X(-15)} ${Y(10)}L${X(14)} ${Y(10)}L${X(30)} ${Y(5)}Z"/>` + line(`M${X(-15)} ${Y(5)}L${X(-15)} ${Y(10)}L${X(14)} ${Y(10)}L${X(30)} ${Y(5)}ZM${X(-7)} ${Y(10)}L${X(-11)} ${Y(23)}M${X(-15)} ${Y(10)}L${X(-19)} ${Y(16)}M${X(-23)} ${Y(16)}H${X(-15)}`, "stick red")
+          + line(`M${X(17)} ${Y(10)}L${X(12)} ${Y(19)}M${X(9.5)} ${Y(17)}L${X(14)} ${Y(22)}`, "stick thin") + wheel(-12, 6) + wheel(20, 5);
+        const wind = going ? [27, 19, 9].map((h, j) => line(`M${X(-30 - 5 * j)} ${Y(h)}H${X(-58 - 9 * ((j * 2 + t * 9) % 3))}`, "stick thin")).join("") : "";
+        const smoke = t > 1 && t < 2.5 ? [0, 1, 2, 3].map(j => { const u = (t * 1.6 + j / 4) % 1; return dot(97 - 24 * u, g - 8 - 12 * u, 1 + 2.6 * S(PI * u)); }).join("") : "";
+        return body + wind + smoke + (t > 1.05 && t < 2.3 ? word(118 + S(t * 50), g - 56, "vroom!", 12) : "") + (t > 5.6 && t < 6.4 ? word(125, g - 60, "woohoo!", 12) : ""); } },
   };
 
   // --- drawing ---

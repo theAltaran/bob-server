@@ -209,6 +209,23 @@ void Picture::stage(Canvas& c, const Place& at) const {
   }
 }
 
+void Picture::timer(uint32_t left) {
+  timer_ = left ? now_ + left : 0;
+  if (left && !timer_) timer_ = 1;  // 0 means none
+}
+
+// Big in place of a caption that says no more than this does, or else small in the corner.
+void Picture::countdown(Canvas& c) const {
+  int32_t left = timer_ - now_;
+  int s = left > 0 ? (left + 999) / 1000 : 0;
+  char clock[16];
+  if (s >= 3600) snprintf(clock, sizeof clock, "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60);
+  else snprintf(clock, sizeof clock, "%d:%02d", s / 60, s % 60);
+  uint32_t colour = s <= 10 ? TOY : INK;
+  if (timer_alone()) c.text(clock, strlen(clock), { WIDTH / 2.f, HEIGHT - fit(16, 12) }, fit(46, 34), colour);
+  else if (now_ >= volume_until_ && now_ >= battery_until_) c.text(clock, strlen(clock), { WIDTH - fit(66, 50) - (muted_ ? 44 : 0), 36 }, fit(26, 21), colour);
+}
+
 // Centred words ending at `bottom`, wrapped to at most `most` lines.
 void Picture::words(Canvas& c, const char* s, float bottom, float size, uint32_t colour, int most) const {
   const char* start[8];
@@ -280,7 +297,8 @@ void Picture::draw(Canvas& c, const uint8_t* rings) const {
   }
 
   const char* say = !online_ ? (offline_[0] ? offline_ : "looking for my brain…") : state_ == LISTENING ? "I'm listening…" : now_ < note_until_ && note_[0] ? note_ : caption_;
-  words(c, say, HEIGHT - fit(16, 12), fit(21, 17), INK, SMALL && !data_ ? 3 : 2);
+  if (counting()) countdown(c);
+  if (!counting() || !timer_alone()) words(c, say, HEIGHT - fit(16, 12), fit(21, 17), INK, SMALL && !data_ ? 3 : 2);
 
   if (state_ == LISTENING) {
     float a = .55f + .45f * sinf(now_ / 160.f);

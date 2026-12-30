@@ -14,6 +14,7 @@ void frame_send(uint16_t* pixels, int columns);  // changes them. Returns before
 uint16_t* strip(int which);  // two buffers of STRIP columns to take turns with
 static const int STRIP = WIDTH == 480 ? 24 : 32;  // must go into the width evenly
 static_assert(WIDTH % STRIP == 0, "strips");
+void light(float percent);  // the screen's backlight. Off until this is called
 void turned(bool upside_down);
 bool turned();
 

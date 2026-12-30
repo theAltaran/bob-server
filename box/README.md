@@ -15,6 +15,10 @@ there's no connection). If nobody uses the setup page for three minutes, the box
 While the microphone is on, its sound goes to your boB server all the time, which listens for "Hey Bob". Nothing is recorded.
 The Wi-Fi password and device key are stored unencrypted on the box: if you lose it, remove its key in boB's settings.
 
+**Screen:** it dims after 10 minutes without anyone needing boB and goes off after an hour, though he keeps listening. "Hey Bob", a tap, an alarm
+or news lights it up; while it's off, the first tap does nothing else. In boB's settings, under Devices, you can change that and the brightness for
+each box. While a timer runs, the screen stays on and shows the time left. It also lights up when it can't reach boB for a minute.
+
 **Battery:** ask "how's your battery?", or look in boB's settings under Devices. The level is worked out from the voltage, so it's rough.
 The board can't tell when it's plugged in: the level reads high while it is, even with no battery.
 
@@ -53,6 +57,8 @@ A box older than 0.7 has to be updated by USB. A box trusts its server for this,
 
 **Trying the touch code without a box:** `g++ -std=c++17 -o touch box/test/touch.cpp && ./touch`
 
+**Trying when the light goes off, without a box:** `g++ -std=c++17 -o light box/test/light.cpp && ./light`
+
 **Messages**, over one WebSocket at `/api/v1/box`:
 
 | From the box | |
@@ -73,6 +79,8 @@ A box older than 0.7 has to be updated by USB. A box trusts its server for this,
 | `hello` `gain` | connected; microphone gain, 0 to 7 |
 | `face` `face` `caption` | how boB looks |
 | `state` `state` `note` | `idle`, `listening`, `working` or `talking`; something to show for a moment |
+| `timer` `left` | count down this many milliseconds; 0 for no timer |
+| `light` `idle` `bright` `show` | what the screen does when idle (`dim-off`, `dim`, `off` or `on`), its brightness in percent, and whether to light up now to show it |
 | `battery` `percent` | show the battery gauge for a moment |
 | `scene` `scene` `size`, `end` | a stick figure scene is coming; stop it |
 | `hush` | throw away waiting sound |

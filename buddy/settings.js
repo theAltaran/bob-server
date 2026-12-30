@@ -332,6 +332,17 @@ const Settings = (() => {
     $("box" + b.id)?.replaceChildren(...about(b));
     updates();
   }
+  const unfolded = new Set();  // the boxes whose Screen part is open, as every change draws this again
+  function screen(b) {  // its light. It shows a change right away
+    const idle = choice("When nobody needs boB", Object.entries(me.screens.idle), b.idle);
+    const bright = choice("Brightness", Object.entries(me.screens.bright).sort((x, y) => y[0] - x[0]), String(b.bright));
+    idle.input.onchange = bright.input.onchange = () => act("/boxes/light", { id: b.id, idle: idle.input.value, bright: +bright.input.value },
+      b.on ? "Saved." : "Saved. The box gets it when it's back on.");
+    const place = more("Screen", el("div", "stack"));
+    place.open = unfolded.has(b.id); place.ontoggle = () => unfolded[place.open ? "add" : "delete"](b.id);
+    place.lastChild.append(idle, bright, el("small", "", "He lights up again for “Hey Bob”, a tap, an alarm or news, and stays on while a timer counts down."));
+    return place;
+  }
   function devices() {
     const may = me.permissions.includes("devices");
     show("s-devices", may || me.keys.length || me.boxes.length);
@@ -342,6 +353,7 @@ const Settings = (() => {
       const mine = me.boxes.find(b => b.id === k.id), info = el("div", "item-lines"); info.id = "box" + k.id;
       if (mine) info.append(...about(mine));
       item.append(info);
+      if (mine) item.append(screen(mine));
       return item;
     });
     if (!list.length) list.push(el("p", "status", "No devices yet."));

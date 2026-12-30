@@ -1,5 +1,5 @@
 {
- "made_from": "ee8ce56990e29769a8f2db9d5f9093585681d2911ca4f803b9e345622dcb66b4",
+ "made_from": "0c6748b0b905d7b172d8e2b1ca03b3df825a8f07d864cb9c2c35b7c270241aa0",
  "idle": [
   "wave",
   "dance",
@@ -16,7 +16,8 @@
   "conga",
   "highfive",
   "romancandles",
-  "balloon"
+  "balloon",
+  "gokart"
  ],
  "actions": [
   "lighton",

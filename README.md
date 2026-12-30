@@ -67,6 +67,10 @@ The two kinds side by side, 3.5" and 2.8":
 
 ![The 3.5 inch and 2.8 inch screens at their relative sizes](docs/desk-box-sizes.png)
 
+When nobody needs him, boB watches stick figures put on a show. This one got a go-kart:
+
+<img src="docs/go-kart.gif" width="512" alt="A stick figure hops into a red go-kart and races across the screen a few times while boB watches">
+
 (These are what the box's own drawing code makes, in a drawn frame, not photos.)
 
 ## Make your own boB

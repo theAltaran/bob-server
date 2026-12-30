@@ -1,4 +1,4 @@
-// Draws the box's screen on an ordinary computer. Usage: shot OUT.ppm FACE STATE CAPTION [SCENE.bin SECONDS]
+// Draws the box's screen on an ordinary computer. Usage: shot OUT.ppm FACE STATE CAPTION [SCENE.bin SECONDS, or a timer's SECONDS]
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -24,6 +24,7 @@ int main(int argc, char** argv) {
   if (state == "ask") p.offer("0.8", true);
   if (state == "later") p.offer("0.8", false);
   if (state == "update") { p.offer("0.8", false); p.updating(atoi(argv[4])); }
+  if (argc == 6) p.timer(atof(argv[5]) * 1000);
   if (state == "battery") p.battery(atoi(argv[4]));
   if (argc > 6) {
     std::ifstream f(argv[5], std::ios::binary);

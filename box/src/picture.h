@@ -1,6 +1,7 @@
 // What boB looks like at one moment. Same shapes as buddy/page.html. Nothing here depends on the hardware.
 #pragma once
 #include <stddef.h>
+#include <string.h>
 
 #include "draw.h"
 
@@ -20,6 +21,9 @@ class Picture {
   void muted(bool on) { muted_ = on; }
   void loud(float level) { mouth_ += (level - mouth_) * .5f; }  // how loud boB is right now, 0 to 1
   void volume(int percent) { volume_ = percent; volume_until_ = now_ + 1500; }
+  void timer(uint32_t left);  // milliseconds until it rings, counted down from here on. 0 for none
+  bool timer_alone() const { return online_ && !data_ && state_ == IDLE && !(now_ < note_until_ && note_[0]) && (!caption_[0] || !strncmp(caption_, "timer ", 6)); }
+  bool counting() const { return timer_ && (int32_t)(timer_ + 8000 - now_) > 0; }  // a little longer, until boB rings
   void battery(int percent) { battery_ = percent; battery_until_ = now_ + 10000; }  // a gauge, for a few seconds
   // Asking to update. `version` "" for nothing to ask; while not `asking` it's only an arrow in the corner.
   void offer(const char* version, bool asking);
@@ -38,10 +42,11 @@ class Picture {
   struct Antic { const char* paths[4]; bool eyes, right_eye_only; float x, y; uint16_t ms; };
   void expression(Canvas& c, const Place& at) const;
   void stage(Canvas& c, const Place& at) const;
+  void countdown(Canvas& c) const;
   void words(Canvas& c, const char* s, float bottom, float size, uint32_t colour, int most) const;
   static const Antic ANTICS[];
 
-  uint32_t now_ = 0, face_at_ = 0, scene_at_ = 0, note_until_ = 0, volume_until_ = 0, battery_until_ = 0, blink_at_ = 3000, antic_at_ = 4000, antic_until_ = 0, seed_ = 1;
+  uint32_t now_ = 0, face_at_ = 0, scene_at_ = 0, note_until_ = 0, volume_until_ = 0, battery_until_ = 0, timer_ = 0, blink_at_ = 3000, antic_at_ = 4000, antic_until_ = 0, seed_ = 1;
   Face face_ = CONTENT;
   State state_ = IDLE;
   bool asking_ = false, online_ = false, muted_ = false, loops_ = false, lowers_ = false;

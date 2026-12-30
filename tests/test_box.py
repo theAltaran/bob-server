@@ -2,17 +2,22 @@ import asyncio
 import hashlib
 import io
 import json
+import shutil
 import struct
+import subprocess
+import time
 import wave
 from datetime import datetime
 from pathlib import Path
 
 import pytest
-from test_accounts import make_key
+from test_accounts import add, body, make_key
 from test_app import request, site, until  # noqa: F401
 
 np = pytest.importorskip("numpy")
 from buddy import box as module  # noqa: E402
+from buddy.fleet import Fleet  # noqa: E402
+from buddy.store import Store  # noqa: E402
 
 LOUD = (np.sin(np.arange(1280) / 5) * 9000).astype("<i2").tobytes()
 QUIET = (np.sin(np.arange(1280) / 5) * 30).astype("<i2").tobytes()
@@ -182,6 +187,61 @@ def test_speech_keeps_its_pitch_at_the_boxs_rate():
         f.writeframes((np.sin(2 * np.pi * 440 * np.arange(22050) / 22050) * 10000).astype("<i2").tobytes())
     got = np.frombuffer(module._samples(out.getvalue()), "<i2").astype(float)
     assert len(got) == 16000 and abs(np.abs(np.fft.rfft(got)).argmax() - 440) <= 1 and 9000 < got[4000:8000].max() < 11000
+
+
+async def test_a_timer_counts_down_on_the_screen(desk):
+    buddy, port, box = desk
+    left = lambda: [t["left"] for t in box.told if t["t"] == "timer"]
+    await until(lambda: left() == [0])
+    buddy.store.add_reminder("timer", int(time.time()) + 600)
+    buddy.store.add_reminder("walk the dog", int(time.time()) + 60)  # not a timer
+    buddy.store.add_reminder("timer", int(time.time()) + 90000)  # too far off for a countdown
+    buddy._changed()
+    await until(lambda: len(left()) == 2)
+    assert 597_000 < left()[-1] <= 600_000
+    second = await dial(port, await make_key(port))
+    await until(lambda: any(t["t"] == "timer" and t["left"] > 590_000 for t in second.told))
+    second.task.cancel()
+    second.writer.close()
+    buddy.delete("reminders", next(r["id"] for r in buddy.store.reminders() if r["text"] == "timer"))
+    await until(lambda: len(left()) == 3)
+    assert left()[-1] == 0
+
+
+async def test_the_screens_light(desk):
+    buddy, port, box = desk
+    lights = lambda: [{k: v for k, v in t.items() if k != "t"} for t in box.told if t["t"] == "light"]
+    await until(lambda: lights() == [{"idle": "dim-off", "bright": 100, "show": False}])
+    box.send(b'{"t":"hello","model":"x","version":"0.8.7"}', 1)
+    await until(lambda: buddy.hub.fleet.boxes())
+    known = body((await request(port, "GET", "/account"))[1])["boxes"]
+    key = known[0]["id"]
+    assert (known[0]["idle"], known[0]["bright"]) == ("dim-off", 100)
+    for wrong in ({"idle": "never", "bright": 50}, {"idle": "off", "bright": 51}, {"idle": "off", "bright": "50"}, {"idle": "off", "bright": True}, {"idle": "off"}):
+        assert (await request(port, "POST", "/boxes/light", {"id": key, **wrong}))[0] == 400
+    assert (await request(port, "POST", "/boxes/light", {"id": 99, "idle": "off", "bright": 50}))[0] == 404
+    assert (await request(port, "POST", "/boxes/light", {"id": key, "idle": "off", "bright": 20}))[0] == 200
+    await until(lambda: lights()[-1] == {"idle": "off", "bright": 20, "show": True})
+    buddy.hub.fleet.seen(key, "x", "0.8.8", True)  # an update keeps it
+    assert buddy.hub.fleet.light(key) == {"idle": "off", "bright": 20}
+    _, guest = await add(port, "guest")
+    assert (await request(port, "POST", "/boxes/light", {"id": key, "idle": "on", "bright": 100}, headers=guest))[0] == 404
+
+
+def test_boxes_from_before_have_a_light_too(tmp_path):
+    store = Store(tmp_path / "a.db")
+    store._write("CREATE TABLE boxes (key INTEGER PRIMARY KEY, model TEXT NOT NULL DEFAULT '', version TEXT NOT NULL DEFAULT '', wifi INTEGER NOT NULL DEFAULT 0, sent TEXT NOT NULL DEFAULT '')")
+    store._write("INSERT INTO boxes (key, version) VALUES (3, '0.8.6')")
+    for _ in range(2):
+        fleet = Fleet(store)
+    assert fleet.light(3) == {"idle": "dim-off", "bright": 100}
+
+
+@pytest.mark.skipif(not shutil.which("g++"), reason="needs a C++ compiler")
+def test_when_the_light_goes_off(tmp_path):
+    source = Path(__file__).parent.parent / "box/test/light.cpp"
+    subprocess.run(["g++", "-std=c++17", "-o", tmp_path / "light", source], check=True)
+    assert subprocess.run([tmp_path / "light"], capture_output=True, text=True).stdout == "ok\n"
 
 
 async def test_an_alarm_rings_until_it_is_stopped(desk, monkeypatch):

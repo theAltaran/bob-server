@@ -3,6 +3,13 @@
 The server and the desk box share one version number and are released together. Up to 0.6 they were only counted for the box,
 as "revision 6" and so on; the numbers here are the same ones with 0. in front.
 
+## 0.8.7 "Beauty Sleep"
+- A desk box dims its screen after 10 minutes without anyone needing boB, and turns it off after an hour. "Hey Bob", a tap, an alarm or news lights it up again. While it's off, the first tap only does that.
+- Each box can do that differently, and be less bright: Settings > Devices, under Screen.
+- Desk boxes show how long a timer has left, and stay on until it rings.
+- A new stick figure show: a red go-kart, and boB watches it race by.
+- Browsers can tell signing up from signing in, so they can offer to make up a password and save it.
+
 ## 0.8.6 "Heads Up"
 - Once a mail server is set up, everyone needs a code from their email on browsers boB doesn't know yet, unless an admin switches that off under People. Whoever has no address yet is asked for one when they sign in.
 - Whoever keeps guessing is blocked: after ten wrong passwords or codes from one address, it can't sign in for an hour, then longer each time. Admins see blocked addresses under People. Someone else's wrong guesses no longer keep you out.
