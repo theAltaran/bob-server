@@ -1,6 +1,6 @@
 # Putting boB on a desk box
 
-This is done in a web browser, with nothing to install. You need the box, a USB cable that carries data (some only charge), and
+This is done in a web browser, with nothing to install. You need the box ([what to buy and print](../README.md#make-your-own-bob)), a USB cable that carries data (some only charge), and
 **Chrome or Edge on a computer**: Firefox, Safari and phones won't do.
 
 ## 1. Pick the right file

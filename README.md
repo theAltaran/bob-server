@@ -56,6 +56,28 @@ The two kinds side by side, 3.5" and 2.8":
 
 (These are what the box's own drawing code makes, in a drawn frame, not photos.)
 
+## Make your own boB
+
+What goes into the 2.8" one:
+
+| Part | |
+|---|---|
+| **Display** | [Freenove ESP32-S3 display, 2.8" 240x320 IPS touch screen](https://www.amazon.com/dp/B0FSQF6FKN), the black FNK0104B. It has a built-in microphone and comes with a small speaker |
+| **Case** | [Freenove FNK0104B 2.8" ESP32 display enclosure](https://makerworld.com/en/models/3869966-freenove-fnk0104b-2-8-esp32-display-enclosure#profileId-4480355) on MakerWorld, to 3D print. It has an opening for the microphone, holders for the speaker, and a back that clips on |
+| **Screws** | Four M3 x 4, to hold the board. The case's designer used self-tapping ones |
+| **Weight** | [Wheel weights](https://www.amazon.com/dp/B0CLDF7FDR), inside the case, so it stays put when you tap it. These are lead-free: six strips of eight 1/4 oz pieces, 12 oz in all. Use as many as fit |
+| **Cable** | USB, one that carries data and not only power, to load boB the first time |
+
+1. Plug in the speaker, load boB with a web browser and connect him to your server: [box/INSTALL.md](box/INSTALL.md). Do this first, while everything is easy to reach.
+2. Check the picture, touch, microphone and speaker.
+3. Print the case. Screw the board in, and put the speaker in its holders.
+4. Put the weights in the bottom. They're metal: keep them from touching the board, and away from its Wi-Fi antenna.
+5. Clip the back on.
+
+The case only fits the 2.8" display. boB runs on the 3.5" one (FNK0104N) too, but that needs a different case. The 2.8" program is new and hasn't been tried on a real board yet.
+
+## More about how it works
+
 **Movies and shows** come through [Seerr](https://seerr.dev). Make a local user for boB there, then an admin gives Seerr's address, as seen from inside the
 container, and that user's email and password in Settings > Connections. Then everyone can say things like "find me the movie Dune" or "get season 2 of Fargo".
 Nothing is requested before a yes or a clear pick. All requests come from that one user, so its permissions in Seerr decide whether they need approval first, and
