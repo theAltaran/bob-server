@@ -3,6 +3,9 @@
 The server and the desk box share one version number and are released together. Up to 0.6 they were only counted for the box,
 as "revision 6" and so on; the numbers here are the same ones with 0. in front.
 
+## 0.9.0 "Without Others, It's No Fun"
+- The same boB as 0.8.7 under a new number: everything from the 0.8 versions, ready to share with others.
+
 ## 0.8.7 "Beauty Sleep"
 - A desk box dims its screen after 10 minutes without anyone needing boB, and turns it off after an hour. "Hey Bob", a tap, an alarm or news lights it up again. While it's off, the first tap only does that.
 - Each box can do that differently, and be less bright: Settings > Devices, under Screen.
