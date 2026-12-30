@@ -43,7 +43,7 @@ async def test_nothing_works_signed_out(site):
         assert status == 200 and 'data-mode="login"' in raw and "/events" not in raw
         for method, path in [("GET", "/events"), ("GET", "/account"), ("GET", "/voice/1/0"), ("GET", "/show.js"), ("GET", "/wake"), ("GET", "/api/v1/me"),
                              ("GET", "/api/v1/events"), ("POST", "/send"), ("POST", "/delete"), ("POST", "/listen"), ("POST", "/people"),
-                             ("POST", "/account/keys"), ("POST", "/api/v1/ask"), ("POST", "/api/v1/listen"), ("GET", "/api/v1/wake"), ("GET", "/nope")]:
+                             ("POST", "/account/keys"), ("POST", "/account/email"), ("POST", "/account/codes"), ("POST", "/people/door"), ("POST", "/api/v1/ask"), ("POST", "/api/v1/listen"), ("GET", "/api/v1/wake"), ("GET", "/nope")]:
             assert (await request(port, method, path, {"text": "x"}, headers=headers))[0] == 401, path
     assert buddy.store.messages(9) == []
 
@@ -96,7 +96,8 @@ async def test_only_admins_manage_people(site):
     user, sam = await add(port, "Sam")
     assert body((await request(port, "GET", "/account", headers=sam))[1])["people"] is None
     for path, data in [("/people", {"name": "Eve", "password": PASSWORD}), ("/people/change", {"id": user, "admin": True}),
-                       ("/people/change", {"id": 1, "password": PASSWORD}), ("/people/delete", {"id": 1}), ("/account/keys", {"name": "x"})]:
+                       ("/people/change", {"id": 1, "password": PASSWORD}), ("/people/delete", {"id": 1}), ("/account/keys", {"name": "x"}),
+                       ("/people/email", {"id": 1, "email": "eve@example.com"}), ("/people/codes", {"on": True}), ("/people/door", {"on": True})]:
         assert (await request(port, "POST", path, data, headers=sam))[0] == 403, path
     for path, data, status in [("/people/delete", {"id": 1}, 409), ("/people/change", {"id": 1, "admin": False}, 409), ("/people", {"name": "sAm", "password": PASSWORD}, 409),
                                ("/people", {"name": "Eve", "password": "short"}, 400), ("/people", {"name": "<b>", "password": PASSWORD}, 400),
@@ -204,7 +205,7 @@ def test_setup_needs_the_code_and_happens_once(tmp_path):
 def test_sessions_run_out(tmp_path, monkeypatch):
     accounts = Accounts(Store(tmp_path / "b.db"))
     long = accounts.setup(accounts.setup_code, "Al", PASSWORD, "")
-    short = accounts.sign_in("al", PASSWORD, False, "")
+    short = accounts.start(accounts.check("al", PASSWORD, ""), False)
     now = time.time()
     monkeypatch.setattr(module.time, "time", lambda: now + 86400)
     assert accounts.by_session(short) is None and accounts.by_session(long)

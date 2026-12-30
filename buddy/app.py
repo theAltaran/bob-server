@@ -31,6 +31,7 @@ from buddy.home import Home, connected, protected, tidy_address
 from buddy.mail import Mail
 from buddy.mind import Mind
 from buddy.seerr import Seerr
+from buddy.signin import SignIn
 from buddy.store import Store
 from buddy.weather import Weather
 from buddy.web import Web
@@ -213,6 +214,7 @@ class Hub:
         self._batteries: dict[int, tuple[deque[int], int]] = {}  # by key: the last few millivolts, and when
         self.mind, self.weather, self.voice, self.ears, self.wake = mind, weather, voice, ears, wake
         self.seerr, self.mail = seerr or Seerr(store), Mail(store, name)
+        self.signin = SignIn(store, self.accounts, self.mail, name)
         self.web = Web(self, name=name, domains=domains)
         self._store, self._make_brain = store, make_brain
         self._buddies: dict[int, tuple[Buddy, asyncio.Task]] = {}
@@ -299,6 +301,15 @@ class Hub:
         """The servers an admin connected, without their keys and passwords. Nobody else hears where they are."""
         return {"seerr": self.seerr.about(), "mail": self.mail.about()} if who.admin else None
 
+    def tell_admins(self, text: str) -> None:
+        for person in self.accounts.people():
+            if person["admin"]:
+                self.buddy(person["id"]).say("notice", text)
+
+    def people(self) -> list[dict]:
+        """For an admin's Settings."""
+        return [{**p, "email": self.signin.address(p["id"]), "confirmed": self.signin.confirmed(p["id"])} for p in self.accounts.people()]
+
     async def try_voice(self, voice: str, speed: str) -> bytes | None:
         if self.voice is None or voice not in self.voice.labels() or speed not in voices.SPEEDS:
             return None
@@ -340,7 +351,8 @@ class Hub:
 
     def snapshot(self, who: Who) -> dict:
         got = {**self.buddy(who.user).snapshot(), **self.abilities()}
-        return {k: got[k] for k in ("busy", "face", "ringing", "voice", "ears", "wake")} if who.device else got
+        return {k: got[k] for k in ("busy", "face", "ringing", "voice", "ears", "wake")} if who.device else {
+            **got, "wants_email": self.mail.on() and not self.signin.confirmed(who.user)}
 
     def receive(self, who: Who, text: str, unsure: bool) -> asyncio.Future | None:
         def may_use_home() -> bool:  # asked when boB gets to the message, not when it was sent
@@ -492,6 +504,9 @@ def main() -> None:
     store = Store(data / "buddy.db")
     if len(sys.argv) == 3 and sys.argv[1] == "reset-password":
         return _reset_password(store, sys.argv[2])
+    if sys.argv[1:] == ["codes-off"]:
+        SignIn(store, Accounts(store), Mail(store, _NAME), _NAME).turn_off()
+        return print("Done. Nobody needs a code from their email any more. Switch it on again in Settings.")
     mind = Mind(store, env.get("OLLAMA_URL", "http://127.0.0.1:11434"), env.get("OLLAMA_MODEL", "qwen2.5:3b"))
     weather, seerr = Weather(store), Seerr(store)
     hub = Hub(store, lambda view: Brain(view, mind, name=_NAME, home=connected(view), weather=weather, seerr=seerr), mind=mind, weather=weather, name=_NAME, voice=voices.load("voices", env.get("BUDDY_DEFAULT_VOICE", "").strip() or "en_US-ryan-medium"),

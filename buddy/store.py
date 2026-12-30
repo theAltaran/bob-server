@@ -67,7 +67,7 @@ class Store:
 
     def forget_user(self, user: int) -> None:
         with self._lock, self._db:
-            for t in (*_TABLES, "homes", "settings", "sessions", "keys"):
+            for t in (*_TABLES, "homes", "settings", "sessions", "keys", "known"):
                 self._db.execute(f"DELETE FROM {t} WHERE user = ?", (user,))
             self._db.execute("DELETE FROM users WHERE id = ?", (user,))
 

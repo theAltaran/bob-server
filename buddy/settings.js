@@ -54,9 +54,52 @@ const Settings = (() => {
     const zone = choice("Time zone, for reminders and the time of day", [...zones].sort().map(z => [z, z.replaceAll("_", " ") + (z === mine ? " (this browser's)" : "")]), me.timezone);
     zone.input.onchange = () => act("/account/timezone", { zone: zone.input.value }, "Time zone changed.");
     $("setMain").replaceChildren(el("p", "status", `Signed in as ${me.name}${me.admin ? " (admin)" : ""} · boB ${me.version}${me.versionName && ` “${me.versionName}”`}`), out,
-      brain(), zone, weather(), ...(me.movies ? [movies()] : []),
+      email(), brain(), zone, weather(), ...(me.movies ? [movies()] : []),
       more("Change password", form([old, fresh], "Change password", () =>
         act("/account/password", { old: old.input.value, new: fresh.input.value }, "Password changed. Your other browsers were signed out."))));
+  }
+  // Your address: for codes when you sign in, and to get back in without your password.
+  function email() {
+    const now = me.email, item = el("div", "item"), secretly = () => input("Current password", "password", "current-password");
+    const tries = async (path, data) => { say("One moment…"); try { return await post(path, data); } catch (err) { say(err.message, true); } };  // and keep what was typed
+    const saved = codes => {  // the only time these can be seen
+      const box = el("div", "item"), list = el("pre", "codes", codes.join("\n"));
+      box.append(el("strong", "", "Your backup codes"), el("small", "", "Save these somewhere other than your email. Each one gets you in once, for when no email comes. They won't be shown again."), list);
+      if (navigator.clipboard) box.append(button("Copy", () => navigator.clipboard.writeText(codes.join("\n")).then(() => say("Copied."))));
+      item.after(box); box.scrollIntoView({ block: "nearest" });
+    };
+    item.append(el("strong", "", "Email and sign-in codes"));
+    if (!now.can && !now.address) { item.append(el("small", "", me.admin ? "Set up email under Connections first. Then you can use it to sign in more safely." : "boB can't send email yet. An admin can set that up.")); return item; }
+    item.append(el("small", "", !now.address ? "Add your address, so you can get back in if you forget your password." : now.confirmed ? `${now.address} (confirmed)` : `${now.address} isn't confirmed yet. Until then it can't help you when you forget your password.`));
+    if (now.can) {
+      const address = input("Email address", "email", "email"), pass = secretly(); address.input.maxLength = 200;
+      if (!now.confirmed) address.input.value = now.address;
+      const ask = form([address, pass], "Send me a code", async () => {
+        const got = await tries("/account/email", { email: address.input.value, password: pass.input.value });
+        if (!got) return;
+        const code = input("Code", "text", "one-time-code"); code.input.inputMode = "numeric"; code.input.maxLength = 10;
+        ask.replaceWith(form([el("small", "status", `I sent a code to ${address.input.value}. Look in your spam folder too.`), code], "Confirm", async () => {
+          if (await tries("/account/email/confirm", { ticket: got.ticket, code: code.input.value })) { await load(); say("Confirmed. That's your address."); }
+        }));
+        say("Sent."); code.input.focus();
+      });
+      item.append(now.confirmed ? more("Change it", ask) : ask);
+    }
+    if (now.confirmed || now.codes) {
+      item.append(el("small", "", now.codes ? `Signing in on a new browser or phone takes a code from your email${now.everyone ? ", for everyone here" : ""}. ${now.backups} backup codes left.` : "Make signing in safer: on a new browser or phone, boB emails you a code to type too. Your desk boxes don't need one."));
+      const change = (label, path, data, done) => { const pass = secretly(); return more(label, form([pass], label, async () => {
+        const got = await tries(path, { ...data, password: pass.input.value });
+        if (!got) return;
+        await load(); say(done); if (got.backups) $("emailCard").codes(got.backups);
+      })); };
+      if (!now.codes) item.append(change("Turn on codes", "/account/codes", { on: true }, "Codes are on. Save your backup codes."));
+      else {
+        item.append(change("Make new backup codes", "/account/backups", {}, "The old ones no longer work. Save these."));
+        if (!now.everyone) item.append(change("Turn off codes", "/account/codes", { on: false }, "Codes are off."));
+      }
+    }
+    item.id = "emailCard"; item.codes = saved;
+    return item;
   }
   // Which AI, for one person. An admin's is the default itself, under AI.
   function brain() {
@@ -243,13 +286,13 @@ const Settings = (() => {
     const host = typed("Mail server (SMTP)", m.host, "smtp.zoho.com", 253), port = typed("Port", String(m.port), "465", 5), user = typed("Username", m.user, "you@example.com", 200),
       pass = secret("Password", m.password), from = typed("Send from", m.sender, "you@example.com", 200);
     port.input.inputMode = "numeric"; pass.input.maxLength = 500; pass.input.autocomplete = "new-password";
-    const mail = card("Email", "For later: boB doesn't send any email yet, except the test below. The connection is always encrypted. Port 465 and 587 both work with most providers.",
+    const mail = card("Email", "boB uses this for sign-in codes and forgotten passwords. The connection is always encrypted. Port 465 and 587 both work with most providers.",
       form([host, port, user, pass, from], "Save", () => send("/links/mail", { host: host.input.value, port: port.input.value.trim(), user: user.input.value, password: pass.input.value, sender: from.input.value }, "Saved. The mail server accepted that. Send a test to be sure.")));
     if (m.password) {
-      const to = typed("Send a test to", m.sender, "you@example.com", 200);
+      const to = typed("Send a test to", m.test_to || me.email.address, "you@example.com", 200);
       mail.append(form([to], "Send test", async () => {
         say("Sending…");
-        try { await post("/links/mail/test", { to: to.input.value }); say("Sent. Check that inbox, and its spam folder."); } catch (err) { say(err.message, true); }
+        try { await post("/links/mail/test", { to: to.input.value }); m.test_to = to.input.value.trim(); say(`Sent to ${m.test_to}. Check that inbox, and its spam folder.`); } catch (err) { say(err.message, true); }
       }), button("Forget email settings", () => confirm("Forget the mail server and its password?") && act("/links/mail/delete", {}, "Forgotten.")));
     }
     $("setLinks").replaceChildren(seerr, mail);
@@ -322,10 +365,16 @@ const Settings = (() => {
   function people() {
     show("s-people", me.people);
     if (!me.people) return;
+    const rules = el("div", "item"), rule = (label, on, path, ask, done) => check(label, on, on => !on || confirm(ask) ? act(path, { on }, done(on)) : load());
+    rules.append(el("strong", "", "For everyone"),
+      rule("Ask for a code from their email on new browsers and phones", me.email.everyone, "/people/codes", "Ask everyone for a code from their email when they sign in somewhere new? Anyone without an address is asked for one then.", on => on ? "Everyone needs a code on new browsers now." : "Everyone chooses for themselves now."),
+      rule("Show a Sign up button on the sign-in page", me.door, "/people/door", "Let anyone who can open this page make an account? Each one can chat with boB, which may cost you money if he thinks with OpenAI, and ask for movies if Seerr is connected.", on => on ? "The Sign up button is on. You'll see a message when someone joins." : "The Sign up button is gone."));
+    if (!me.email.can) rules.append(el("small", "", "Both need email, under Connections."));
     const list = me.people.map(p => {
       const item = el("div", "item"), head = el("div", "row");
       head.append(el("strong", "", p.name));
       item.append(head);
+      item.append(el("small", "", !p.email ? "No email address" : p.email + (p.confirmed ? "" : " (not confirmed yet)")));
       if (p.id === me.id) { item.append(el("small", "", "You. Admins can do everything.")); return item; }
       head.append(button("Remove", () => confirm(`Remove ${p.name}? Their chat, memory, reminders, lists and devices are deleted for good.`) && act("/people/delete", { id: p.id }, "Removed.")));
       for (const [perm, label] of Object.entries(me.all)) {
@@ -335,16 +384,18 @@ const Settings = (() => {
       }
       item.append(check("Admin: everything, including managing people", p.admin, on =>
         !on || confirm(`Make ${p.name} an admin? They could add and remove people, including you.`) ? act("/people/change", { id: p.id, admin: on }) : load()));
+      const mail = input("Email", "email", "off"); mail.input.maxLength = 200; mail.input.value = p.email;
+      item.append(more(p.email ? "Change email" : "Add email", form([mail], "Save", () => act("/people/email", { id: p.id, email: mail.input.value }, `Saved. ${p.name} still has to confirm it, with a code boB sends there.`))));
       const fresh = input("New password", "password", "new-password"); fresh.input.minLength = 10;
       item.append(more("Reset password", form([fresh], "Reset", () =>
         act("/people/change", { id: p.id, password: fresh.input.value }, `Password reset. ${p.name} was signed out everywhere.`))));
       return item;
     });
-    const name = input("Name", "text", "off"), pass = input("Password to start with", "password", "new-password"), can = checks(me.all);
-    pass.input.minLength = 10;
-    list.push(more("Add a person", form([name, pass, ...Object.values(can)], "Add", () =>
-      act("/people", { name: name.input.value, password: pass.input.value, permissions: ticked(can) }, "Added. Tell them their name and password. They can change it here."))));
-    $("setPeople").replaceChildren(...list);
+    const name = input("Name", "text", "off"), pass = input("Password to start with", "password", "new-password"), mail = input("Email", "email", "off"), can = checks(me.all);
+    pass.input.minLength = 10; mail.input.maxLength = 200; mail.input.required = me.email.can;
+    list.push(more("Add a person", form([name, mail, pass, ...Object.values(can)], "Add", () =>
+      act("/people", { name: name.input.value, email: mail.input.value, password: pass.input.value, permissions: ticked(can) }, "Added. Tell them their name and password. They can change it here."))));
+    $("setPeople").replaceChildren(rules, ...list);
   }
   async function load() {
     const r = await fetch("/account");
@@ -353,7 +404,7 @@ const Settings = (() => {
     me = await r.json();
     account(); voice(); character(); home(); ai(); links(); devices(); people();
   }
-  $("openSettings").onclick = () => { say(""); open($("s-main")); box.showModal(); load().catch(err => say(err.message, true)); };
+  $("nudgeGo").onclick = $("openSettings").onclick = () => { say(""); open($("s-main")); box.showModal(); load().catch(err => say(err.message, true)); };
   $("closeSettings").onclick = () => box.close();
   box.onclose = () => { $("setMain").replaceChildren(); $("setDevices").replaceChildren(); $("setHome").replaceChildren(); $("setAi").replaceChildren(); $("setLinks").replaceChildren(); };  // don't leave a new key or a typed token on the page
   return { load, changed };

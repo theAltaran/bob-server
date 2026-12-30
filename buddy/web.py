@@ -36,7 +36,7 @@ _MAX_LISTENERS = 8
 _SCRIPTS = {f"/{name}": Path(__file__).with_name(name) for name in ("mic.js", "show.js", "settings.js")}
 _LOGIN = Path(__file__).with_name("login.html")
 _API = "/api/v1/"
-_PUBLIC = {("GET", "/"), ("POST", "/login"), ("POST", "/setup")}  # everything else needs a cookie or a key
+_PUBLIC = {("GET", "/"), ("POST", "/setup"), *(("POST", "/login" + step) for step in ("", "/email", "/again", "/code", "/forgot", "/reset", "/new", "/join"))}  # everything else needs a cookie or a key
 _FOR_DEVICES = {"msg", "busy", "face", "scene", "ringing"}  # devices aren't sent the memory, lists or thoughts
 _READ_TIMEOUT = 20.0
 _WRITE_TIMEOUT = 20.0
@@ -185,10 +185,8 @@ class Web:
         if path == "/setup":
             token = await asyncio.to_thread(accounts.setup, _text(data, "code"), _text(data, "name"), _text(data, "password"), address)
             return await self._json(writer, 200, {"ok": True}, _cookie(headers, token, True))
-        if path == "/login":
-            remember = data.get("remember") is True
-            token = await asyncio.to_thread(accounts.sign_in, _text(data, "name"), _text(data, "password"), remember, address)
-            return await self._json(writer, 200, {"ok": True}, _cookie(headers, token, remember))
+        if path.startswith("/login"):
+            return await self._login(path, headers, data, address, writer)
         extra, reply = None, {"ok": True}
         if path == "/delete":
             self._delete(who, data)
@@ -201,7 +199,17 @@ class Web:
             hub.changed(who.user)
         elif path == "/account/password":
             await asyncio.to_thread(accounts.change_password, who, _text(data, "old"), _text(data, "new"), address)
+            hub.signin.tell_changed(who.user, "password")
             hub.changed(who.user)
+        elif path == "/account/email":
+            reply |= await asyncio.to_thread(hub.signin.set_address, who, _text(data, "email"), _text(data, "password"), address)
+        elif path == "/account/email/confirm":
+            await asyncio.to_thread(hub.signin.confirm_address, who, _text(data, "ticket"), _text(data, "code"))
+            self.broadcast(who.user, "email", {})
+        elif path == "/account/codes":
+            reply |= await asyncio.to_thread(hub.signin.set_codes, who, data.get("on") is True, _text(data, "password"), address)
+        elif path == "/account/backups":
+            reply |= await asyncio.to_thread(hub.signin.new_backups, who, _text(data, "password"), address)
         elif path == "/account/timezone":
             hub.set_timezone(who, _text(data, "zone"), data.get("only_if_unset") is True)
         elif path == "/account/voice":
@@ -250,6 +258,8 @@ class Web:
             elif path == "/links/mail":
                 await asyncio.to_thread(hub.mail.save, *(_text(data, k) for k in ("host", "port", "user", "password", "sender")))
             elif path == "/links/mail/delete":
+                if hub.signin.in_use():
+                    raise _HttpError(409, "People sign in with codes from their email. Switch that off first.")
                 hub.mail.forget()
             elif path == "/links/mail/test":
                 await asyncio.to_thread(hub.mail.test, _text(data, "to"))
@@ -258,7 +268,16 @@ class Web:
         elif path == "/boxes/send":
             await hub.send_update(who, None if data.get("all") is True else _id(data))
         elif path == "/people":
-            await asyncio.to_thread(accounts.add_person, who, _text(data, "name"), _text(data, "password"), data.get("permissions", []))
+            email = hub.signin.check_new_address(_text(data, "email") if "email" in data else "")
+            person = await asyncio.to_thread(accounts.add_person, who, _text(data, "name"), _text(data, "password"), data.get("permissions", []))
+            if email:
+                hub.signin.set_their_address(who, person, email)
+        elif path == "/people/email":
+            hub.signin.set_their_address(who, _id(data), _text(data, "email"))
+        elif path == "/people/codes":
+            hub.signin.set_everyone(who, data.get("on") is True)
+        elif path == "/people/door":
+            hub.signin.set_door(who, data.get("on") is True)
         elif path == "/people/change":
             person = _id(data)
             await asyncio.to_thread(lambda: accounts.change_person(who, person, permissions=data.get("permissions"),
@@ -273,11 +292,34 @@ class Web:
             raise _HttpError(404, "not found")
         await self._json(writer, 200, reply, extra)
 
+    async def _login(self, path: str, headers, data: dict, address: str, writer) -> None:
+        """Getting in, one step at a time: see signin.py."""
+        signin = self._hub.signin
+        known = next((v for _, v in _cookies(headers, _KNOWN)), "")
+        step, wanted = {
+            "/login": (signin.begin, lambda: (_text(data, "name"), _text(data, "password"), data.get("remember") is True, known, address)),
+            "/login/email": (signin.first_address, lambda: (_text(data, "ticket"), _text(data, "email"))),
+            "/login/again": (signin.again, lambda: (_text(data, "ticket"),)),
+            "/login/code": (signin.finish, lambda: (_text(data, "ticket"), _text(data, "code"), known)),
+            "/login/forgot": (signin.forgot, lambda: (_text(data, "who"),)),
+            "/login/reset": (signin.reset, lambda: (_text(data, "ticket"), _text(data, "code"), _text(data, "password"), known)),
+            "/login/new": (signin.sign_up, lambda: (_text(data, "name"), _text(data, "email"), _text(data, "password"))),
+            "/login/join": (signin.join, lambda: (_text(data, "ticket"), _text(data, "code"), known)),
+        }[path]
+        got = await asyncio.to_thread(step, *wanted())
+        token, seen = got.pop("token", ""), got.pop("known", "")
+        if "joined" in got:
+            self._hub.tell_admins(f"{got.pop('joined')} just made an account. The Sign up button is still on: you can switch it off in Settings, under People.")
+        cookies = _cookie(headers, token, got.get("remember", False)) if token else {}
+        if seen:
+            cookies["Set-Cookie"] = cookies["Set-Cookie"], _cookie(headers, seen, True, names=_KNOWN)["Set-Cookie"]
+        await self._json(writer, 200, {"ok": True, **got}, cookies)
+
     def _account(self, who: Who) -> dict:
         accounts = self._hub.accounts
         return {"version": VERSION, "id": who.user, "name": who.name, "admin": who.admin, "permissions": sorted(who.permissions), "all": PERMISSIONS,
                 "deviceAll": {k: v for k, v in KEY_PERMISSIONS.items() if who.can(k)}, "keys": accounts.keys(who), "versionName": VERSION_NAME, "boxes": [b for b in self._hub.boxes_known() if who.admin or b["user"] == who.user], "home": self._hub.home(who), **self._hub.likes(who),
-                "people": accounts.people() if who.admin else None, "ai": self._hub.ai(who), "movies": self._hub.seerr.on(), "links": self._hub.links(who)}
+                "email": self._hub.signin.about(who.user), "door": self._hub.signin.open_door(), "people": self._hub.people() if who.admin else None, "ai": self._hub.ai(who), "movies": self._hub.seerr.on(), "links": self._hub.links(who)}
 
     async def _wake(self, who, headers, reader, writer) -> None:
         """A WebSocket: microphone sound comes in, "hey" and "stop" go out."""
@@ -415,6 +457,7 @@ class Web:
         html = (_LOGIN if who is None else _PAGE).read_text(encoding="utf-8")
         html = html.replace("__MODE__", "setup" if who is None and self._hub.accounts.empty() else "login")
         html = html.replace("__NONCE__", nonce).replace("__NAME__", escape(self._name))
+        html = html.replace("__DOOR__", "open" if self._hub.signin.open_door() else "")
         csp = (f"default-src 'none'; script-src 'nonce-{nonce}' 'self'; style-src 'nonce-{nonce}'; img-src data:; "
                "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
         extra = {"Content-Security-Policy": csp}
@@ -430,17 +473,18 @@ class Web:
         headers = {"Content-Type": ctype, "Content-Length": str(len(body)), "Cache-Control": "no-store",
                    "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
                    "Connection": "close", **(extra or {})}
-        head = f"HTTP/1.1 {status} {_REASONS[status]}\r\n" + "".join(f"{k}: {v}\r\n" for k, v in headers.items())
+        head = f"HTTP/1.1 {status} {_REASONS[status]}\r\n" + "".join(f"{k}: {v}\r\n" for k, each in headers.items() for v in (each if isinstance(each, tuple) else (each,)))
         await self._write(writer, head.encode("latin-1") + b"\r\n" + body)
 
 
 #: The first is for https. Browsers never send it over plain http, nor let another subdomain set it.
 _COOKIES = ("__Host-bob", "bob_session")
+_KNOWN = ("__Host-bob-known", "bob_known")  # this browser has shown a code before
 
 
-def _cookies(headers: dict[str, str]) -> list[tuple[str, str]]:
+def _cookies(headers: dict[str, str], names: tuple[str, str] = _COOKIES) -> list[tuple[str, str]]:
     pairs = [part.strip().partition("=") for part in headers.get("cookie", "").split(";")]
-    return [(name, value) for wanted in _COOKIES for name, _, value in pairs if name == wanted and value]
+    return [(name, value) for wanted in names for name, _, value in pairs if name == wanted and value]
 
 
 def _set_cookie(name: str, token: str, age: int | None) -> str:
@@ -448,8 +492,8 @@ def _set_cookie(name: str, token: str, age: int | None) -> str:
             + ("" if age is None else f"; Max-Age={age}"))
 
 
-def _cookie(headers: dict[str, str], token: str, remember: bool, gone: bool = False) -> dict[str, str]:
-    name = _COOKIES[0 if headers.get("origin", "").startswith("https://") else 1]
+def _cookie(headers: dict[str, str], token: str, remember: bool, gone: bool = False, names: tuple[str, str] = _COOKIES) -> dict:
+    name = names[0 if headers.get("origin", "").startswith("https://") else 1]
     return {"Set-Cookie": _set_cookie(name, token, 0 if gone else REMEMBER if remember else None)}
 
 

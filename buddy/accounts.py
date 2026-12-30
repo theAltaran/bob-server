@@ -32,12 +32,14 @@ CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEX
 CREATE TABLE IF NOT EXISTS sessions (hash TEXT PRIMARY KEY, user INTEGER NOT NULL, remember INTEGER NOT NULL, at INTEGER NOT NULL, seen INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS keys (id INTEGER PRIMARY KEY AUTOINCREMENT, hash TEXT NOT NULL UNIQUE, user INTEGER NOT NULL, name TEXT NOT NULL,
   permissions TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL, seen INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS known (hash TEXT NOT NULL, user INTEGER NOT NULL, seen INTEGER NOT NULL, PRIMARY KEY (hash, user));
 """
 REMEMBER = 90 * 86400  # a remembered browser stays signed in until it's unused for this long
 _BRIEF = 12 * 3600  # the same, without "keep me signed in"
 _COST = (15, 8, 3)  # scrypt: log2(N), r, p. About 32 MB and a fraction of a second per try
 _MIN_PASSWORD, _MAX_PASSWORD = 10, 200
 _MAX_KEYS = 20
+_MAX_PEOPLE = 50  # that can join by themselves
 _FREE_TRIES, _LONGEST_WAIT = 5, 900
 
 
@@ -146,7 +148,7 @@ class Accounts:
         self._count_try(address, "\0setup")
         if not self.setup_code or not hmac.compare_digest(code.strip().lower().encode(), self.setup_code.encode()):
             raise Refused(403, "That isn't the setup code. Look for it in boB's log.")
-        name, hashed = _good_name(name), self._hash(_good_password(password))
+        name, hashed = good_name(name), self._hash(good_password(password))
         # Id 1 owns what was saved before there were accounts. One statement, so only one person can ever win.
         done = self._write("INSERT INTO users (id, name, login, password, admin, at) SELECT 1, ?, ?, ?, 1, ? WHERE NOT EXISTS (SELECT 1 FROM users)",
                            name, _login(name), hashed, int(time.time()))
@@ -155,9 +157,10 @@ class Accounts:
         self.setup_code = ""
         self._forgive(address, "\0setup")
         log.info("the first account is ready")
-        return self._start(1, True)
+        return self.start(1, True)
 
-    def sign_in(self, name: str, password: str, remember: bool, address: str) -> str:
+    def check(self, name: str, password: str, address: str) -> int:
+        """Whose name and password this is. That may not be enough to come in: see signin.py."""
         login = _login(name)
         self._count_try(address, login)
         row = next(iter(self._all("SELECT id, password FROM users WHERE login = ?", login)), None)
@@ -165,12 +168,26 @@ class Accounts:
             log.warning("wrong name or password from %s", address)
             raise Refused(403, "Wrong name or password.")
         self._forgive(address, login)
-        return self._start(row["id"], remember)
+        return row["id"]
 
-    def _start(self, user: int, remember: bool) -> str:
+    def start(self, user: int, remember: bool) -> str:
         token, now = secrets.token_urlsafe(32), int(time.time())
         self._write("DELETE FROM sessions WHERE seen < ? - CASE remember WHEN 1 THEN ? ELSE ? END", now, REMEMBER, _BRIEF)
         self._write("INSERT INTO sessions (hash, user, remember, at, seen) VALUES (?, ?, ?, ?, ?)", _sha(token), user, int(remember), now, now)
+        return token
+
+    # Browsers that have shown a code from someone's email. More than one person can use the same browser.
+
+    def knows(self, token: str, user: int) -> bool:
+        hashed, now = _sha(token), int(time.time())
+        return self._write("UPDATE known SET seen = ? WHERE hash = ? AND user = ? AND seen > ?", now, hashed, user, now - REMEMBER).rowcount > 0
+
+    def know(self, old: str, user: int) -> str:
+        """A new cookie for this browser, which replaces the one it had."""
+        token, now = secrets.token_urlsafe(32), int(time.time())
+        self._write("DELETE FROM known WHERE seen < ? OR (hash = ? AND user = ?)", now - REMEMBER, _sha(old), user)
+        self._write("UPDATE known SET hash = ? WHERE hash = ?", _sha(token), _sha(old))
+        self._write("INSERT INTO known (hash, user, seen) VALUES (?, ?, ?)", _sha(token), user, now)
         return token
 
     def remembered(self, who: Who) -> bool:
@@ -181,6 +198,7 @@ class Accounts:
 
     def sign_out_others(self, who: Who) -> None:
         self._write("DELETE FROM sessions WHERE user = ? AND hash != ?", who.user, who.hash)
+        self._write("DELETE FROM known WHERE user = ?", who.user)
 
     # --- who is this? Looked up every time, so removing access works at once ---
 
@@ -215,13 +233,17 @@ class Accounts:
 
     # --- your own account ---
 
-    def change_password(self, who: Who, old: str, new: str, address: str) -> None:
+    def confirm_password(self, who: Who, password: str, address: str) -> None:
+        """Before changing how someone gets in: a browser left open isn't enough for that."""
         self._count_try(address, f"\0change{who.user}")
         row = self._all("SELECT password FROM users WHERE id = ?", who.user)[0]
-        if not self._matches(old, row["password"]):
+        if not self._matches(password, row["password"]):
             raise Refused(403, "That isn't your current password.")
         self._forgive(address, f"\0change{who.user}")
-        self._write("UPDATE users SET password = ? WHERE id = ?", self._hash(_good_password(new)), who.user)
+
+    def change_password(self, who: Who, old: str, new: str, address: str) -> None:
+        self.confirm_password(who, old, address)
+        self._write("UPDATE users SET password = ? WHERE id = ?", self._hash(good_password(new)), who.user)
         self.sign_out_others(who)
 
     def keys(self, who: Who) -> list[dict]:
@@ -239,7 +261,7 @@ class Accounts:
             raise Refused(403, "A device can't be allowed more than you are.")
         token = "bob_" + secrets.token_urlsafe(32)
         self._write("INSERT INTO keys (hash, user, name, permissions, at) VALUES (?, ?, ?, ?, ?)",
-                    _sha(token), who.user, _good_name(name), ",".join(sorted(wanted)), int(time.time()))
+                    _sha(token), who.user, good_name(name), ",".join(sorted(wanted)), int(time.time()))
         return token
 
     def delete_key(self, who: Who, key: int) -> None:
@@ -254,10 +276,30 @@ class Accounts:
 
     def add_person(self, who: Who, name: str, password: str, permissions: object) -> int:
         _admins_only(who)
-        name, wanted = _good_name(name), _good_permissions(permissions, PERMISSIONS)
+        name, wanted = good_name(name), _good_permissions(permissions, PERMISSIONS)
+        return self._add(name, self._hash(good_password(password)), wanted)
+
+    def may_join(self, name: str, password: str) -> str:
+        """For someone making their own account: the name as it will be saved."""
+        name = good_name(name)
+        good_password(password)
+        if self.find(name):
+            raise Refused(409, "Someone already has that name.")
+        if len(self.people()) >= _MAX_PEOPLE:
+            raise Refused(409, "It's full here. Ask whoever runs this server.")
+        return name
+
+    def hash(self, password: str) -> str:
+        return self._hash(password)
+
+    def join(self, name: str, hashed: str) -> int:
+        """Like anyone new, they're allowed nothing extra until an admin says so."""
+        return self._add(name, hashed, frozenset())
+
+    def _add(self, name: str, hashed: str, permissions: frozenset[str]) -> int:
         try:
             return self._write("INSERT INTO users (name, login, password, permissions, at) VALUES (?, ?, ?, ?, ?)", name, _login(name),
-                               self._hash(_good_password(password)), ",".join(sorted(wanted)), int(time.time())).lastrowid
+                               hashed, ",".join(sorted(permissions)), int(time.time())).lastrowid
         except sqlite3.IntegrityError:
             raise Refused(409, "Someone already has that name.") from None
 
@@ -273,8 +315,9 @@ class Accounts:
 
     def set_password(self, user: int, password: object) -> None:
         """Without the old one. Signs them out everywhere."""
-        self._write("UPDATE users SET password = ? WHERE id = ?", self._hash(_good_password(password)), user)
+        self._write("UPDATE users SET password = ? WHERE id = ?", self._hash(good_password(password)), user)
         self._write("DELETE FROM sessions WHERE user = ?", user)
+        self._write("DELETE FROM known WHERE user = ?", user)
 
     def delete_person(self, who: Who, user: int) -> None:
         """The account, and everything boB remembers for them."""
@@ -301,14 +344,14 @@ def _admins_only(who: Who) -> None:
         raise Refused(403, "Only an admin can do that.")
 
 
-def _good_name(name: object) -> str:
+def good_name(name: object) -> str:
     name = unicodedata.normalize("NFKC", name).strip() if isinstance(name, str) else ""
     if not re.fullmatch(r"\w[\w .'’-]{0,31}", name):
         raise Refused(400, "Pick a name of up to 32 letters, numbers and spaces.")
     return name
 
 
-def _good_password(password: object) -> str:
+def good_password(password: object) -> str:
     if not isinstance(password, str) or not _MIN_PASSWORD <= len(password) <= _MAX_PASSWORD:
         raise Refused(400, f"Use a password of at least {_MIN_PASSWORD} characters. A few random words work well.")
     return password

@@ -42,7 +42,15 @@ Behind a reverse proxy, list your domains in `BUDDY_DOMAINS` in `.env`.
 old memory is saved beside it as `buddy-before-accounts.db`. Add people under Settings > People and tick what each may use.
 Everyone has their own chat, memory, reminders and lists. New kinds of permission go in `PERMISSIONS` in `buddy/accounts.py`.
 
-Forgot a password: `docker compose exec bob python -m buddy reset-password NAME`.
+An admin can also show a Sign up button on the sign-in page, under People. It's off until you switch it on, and it needs email. New people can chat, and
+nothing else until you tick it.
+
+**Email and codes.** Once an admin sets up a mail server under Connections, everyone can confirm their address on the Main tab. After that, "Forgot password?" on
+the sign-in page emails them a code. They can also turn on codes for signing in on a new browser or phone, or an admin can for everyone, under People. A browser
+that has shown a code isn't asked again for as long as it's used every 90 days. Desk boxes use their own keys, and aren't asked.
+
+If email is broken: `docker compose exec bob python -m buddy reset-password NAME` sets a new password, and `docker compose exec bob python -m buddy codes-off`
+switches codes off for everyone.
 
 Sign in over https:// where you can. Over plain http:// the password crosses your network unencrypted.
 
@@ -83,8 +91,8 @@ container, and that user's email and password in Settings > Connections. Then ev
 Nothing is requested before a yes or a clear pick. All requests come from that one user, so its permissions in Seerr decide whether they need approval first, and
 its limits count for everyone together. boB's log says who asked. If your library has a name of its own, give it there too, and boB uses it instead of "Jellyfin".
 
-**Email.** Also under Connections: a mail server (SMTP), its username and password, and the address to send from. Only the test uses it so far. The connection
-is always encrypted. Like the other keys, both passwords are stored unencrypted in the memory file, and are never shown again.
+**Email.** Also under Connections: a mail server (SMTP), its username and password, and the address to send from. boB uses it for codes and
+forgotten passwords. What it looks like is in `buddy/letters.py`. The connection is always encrypted. Like the other keys, both passwords are stored unencrypted in the memory file, and are never shown again.
 
 **Devices.** Settings > Your devices makes a key for one device. It's shown once; only a hash of it is stored. A device acts as
 you in chat, but can't open settings, and can't use Home Assistant unless you tick it. Send the key with every request:

@@ -61,7 +61,7 @@ async def test_settings(mail, caplog):
     assert "isn't set up" in (await post("/test", to="al@example.com"))[1]
     assert (await post(**GOOD))[0] == 200
     raw = (await account())[1]
-    assert PASSWORD not in raw and body(raw)["links"]["mail"] == {"host": "smtp.example.com", "port": 465, "user": "al@example.com", "sender": "al@example.com", "password": True}
+    assert PASSWORD not in raw and body(raw)["links"]["mail"] == {"host": "smtp.example.com", "port": 465, "user": "al@example.com", "sender": "al@example.com", "password": True, "test_to": ""}
     assert (await post(**{**GOOD, "password": "", "sender": "bob@example.com"}))[0] == 200  # the saved one, for the same server
     assert "Type the password" in (await post(**{**GOOD, "password": "", "host": "other.example.com"}))[1]
     assert (await post("/delete"))[0] == 200
@@ -78,12 +78,17 @@ async def test_always_encrypted(mail, monkeypatch):
 
 
 async def test_sending(mail, monkeypatch):
-    post, _ = mail
+    post, account = mail
     await post(**GOOD)
     assert (await post("/test", to="sam@example.com"))[0] == 200
+    assert body((await account())[1])["links"]["mail"]["test_to"] == "sam@example.com"
     sent = Server.log[-1]
-    assert sent["To"] == "sam@example.com" and "<al@example.com>" in sent["From"] and "boB can send" in sent.get_content()
+    assert sent["To"] == "sam@example.com" and "<al@example.com>" in sent["From"] and "can send email" in sent.get_body(("plain",)).get_content()
+    html = sent.get_body(("html",))
+    assert "cid:face" in html.get_content() and "<script" not in html.get_content()
+    assert [p["Content-ID"] for p in sent.walk() if p.get_content_type() == "image/png"] == ["<face>"]
     for to in ("sam", "sam@example.com\r\nBcc: x@example.com", "a@example.com, b@example.com"):
         assert (await post("/test", to=to))[0] == 400
+    assert body((await account())[1])["links"]["mail"]["test_to"] == "sam@example.com"  # only what worked
     monkeypatch.setattr(Server, "refuse", smtplib.SMTPSenderRefused(553, b"no", "al@example.com"))
     assert "belong to the account" in (await post("/test", to="sam@example.com"))[1]

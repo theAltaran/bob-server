@@ -3,6 +3,13 @@
 The server and the desk box share one version number and are released together. Up to 0.6 they were only counted for the box,
 as "revision 6" and so on; the numbers here are the same ones with 0. in front.
 
+## 0.8.5 "Are You Sure You Are You"
+- Everyone can add their email address, on the Main tab of Settings. boB sends a code there to check it's theirs. Admins give new people one, once a mail server is set up.
+- Signing in can take a code from your email, on browsers and phones boB doesn't know yet. Each person can turn that on, or an admin can for everyone. Desk boxes don't need one. There are backup codes for when no email comes.
+- "Forgot password?" on the sign-in page: boB emails a code to pick a new one.
+- An admin can show a Sign up button on the sign-in page, under People. It's off until then, and new people need a code from their email too.
+- boB's emails look like him.
+
 ## 0.8.4 "I Seer You"
 - An admin can say what everyone calls the library, in Settings > Connections. boB uses that name instead of Jellyfin, and understands it too: "is Heat on MovieBox?"
 
