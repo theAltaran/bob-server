@@ -43,6 +43,8 @@ class Box:
         self.version = self._model = ""  # until it says
         self.updates = False  # whether this server has another version for it, which it can load over Wi-Fi
         self._offered = False
+        self.sleeps = False  # whether its program knows how to
+        self._gone = False  # to sleep
         self._listener = hub.wake.listener() if hub.wake and hub.ears else None
         self._before: deque[bytes] = deque(maxlen=_BEFORE)
         self._take: dict | None = None  # what is being said to boB right now
@@ -92,6 +94,9 @@ class Box:
         """Its screen's light. `show`: someone is choosing it now, so it should light up."""
         await self._tell("light", **self._hub.fleet.light(self.key), show=show)
 
+    async def sleep(self) -> None:
+        await self._tell("sleep")
+
     async def _count_down(self, timers: list[int]) -> None:
         """To the first of these on its screen. It counts by itself from there."""
         left = max(1, round((timers[0] - time.time()) * 1000)) if timers else 0
@@ -115,6 +120,8 @@ class Box:
                 await self._sound(data)
             elif kind == _TEXT:
                 await self._told(data)
+                if self._gone:
+                    return
 
     async def _told(self, data: bytes) -> None:
         try:
@@ -126,6 +133,7 @@ class Box:
             self.version, self._model = _version(told.get("version")), str(told.get("model") or "")[:60]
             log.info("%s is a %s, version %s, last started because: %s%s", self._who.device, self._model or "box", self.version, str(told.get("why"))[:60],
                      ". Its touch screen isn't answering" if told.get("touch") == 0 else "")
+            self.sleeps = told.get("sleeps") is True
             self._hub.fleet.seen(self.key, self._model, self.version, told.get("updates") is True)
             if self.version != VERSION:
                 log.warning("%s has version %s, but the server has %s. They should match", self._who.device, self.version, VERSION)
@@ -147,6 +155,10 @@ class Box:
             self._job.cancel()
             await self._set("idle")
             self._hub.tell_box(self.key)
+        if what == "sleep":  # its button, or ours in Settings. It stays away until someone touches it
+            log.info("%s went to sleep", self._who.device)
+            self._hub.fleet.asleep(self.key)
+            self._gone = True
         if what == "tap":
             if self._state == "talking" and self._alarm:
                 self._hub.buddy(self._who.user).quiet()
@@ -385,8 +397,10 @@ class Box:
                 await self._send(_PING, b"")
             if event == "account" or time.monotonic() - checked > 15:
                 checked = time.monotonic()
-                if self._hub.accounts.fresh(self._who) is None:
+                who = self._hub.accounts.fresh(self._who)
+                if who is None:
                     return await self._send(_CLOSE, b"")  # its key was removed
+                self._who = who  # it may have a new name
             if event:
                 await self._update(event, data)
 

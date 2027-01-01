@@ -3,8 +3,11 @@
 #include <Arduino.h>
 #include <ESP_I2S.h>
 #include <Wire.h>
+#include <driver/gpio.h>
 #include <driver/spi_master.h>
 #include <esp_heap_caps.h>
+#include <esp_sleep.h>
+#include <soc/usb_serial_jtag_struct.h>
 
 #include "draw.h"
 #include "touch.h"
@@ -78,7 +81,10 @@ bool turned() { return flipped; }
 
 // --- touch ---
 
+static uint32_t asked = 0, answered = 0;  // for the log, when it's woken up
+
 static bool read_touch(uint16_t at, uint8_t* to, int size) {
+  asked++;
   Wire.beginTransmission(TOUCH);
 #ifdef BOARD_FREENOVE_3_5
   Wire.write(at >> 8);
@@ -86,6 +92,7 @@ static bool read_touch(uint16_t at, uint8_t* to, int size) {
   Wire.write(at & 255);
   if (Wire.endTransmission(false) || Wire.requestFrom(TOUCH, size) != size) return false;
   for (int i = 0; i < size; i++) to[i] = Wire.read();
+  answered++;
   return true;
 }
 
@@ -159,6 +166,40 @@ bool begin() {
   Wire.begin(SDA_PIN, SCL_PIN, 100000);
   Wire.setTimeOut(20);
   return sound_begin();
+}
+
+const char* sleep() {
+  static const int BOOT = 0;
+  ledcDetach(LIGHT);
+  pinMode(LIGHT, OUTPUT); digitalWrite(LIGHT, LOW);
+#ifdef BOARD_FREENOVE_2_8
+  command(0x28, nullptr, 0); command(0x10, nullptr, 0);  // the panel too. screen_begin wakes it
+#endif  // the 3.5" one's touch is the same chip, and would stop with it
+  amplifier(false);
+  i2s.end();
+  codec(0x0E, 0xFF); codec(0x12, 0x02); codec(0x0D, 0xFA);  // sound_begin resets it
+  Serial.end();
+  USB_SERIAL_JTAG.conf0.usb_pad_enable = 0;  // or a computer would see it come and go all the time
+  // Pins keep doing what they do now, also in between.
+  for (int pin : { LIGHT, AMP, CS, TOUCH_RESET, TOUCH_INT, SDA_PIN, SCL_PIN, BOOT }) gpio_sleep_sel_dis((gpio_num_t)pin);
+  // The touch chip's own signal can't wake every board (GPIO 47 on the 3.5"), so look.
+  esp_sleep_enable_timer_wakeup(100000);
+  bool settled = false, tapped;  // settled: the finger that sent it to sleep has gone
+  static char why[40];
+  const uint32_t began = millis();
+  asked = answered = 0;
+  for (uint32_t since = millis();;) {
+    // Touch that doesn't answer may not get along with sleeping. Then only wait, which takes more power but can be woken.
+    if (touch_points() || millis() - began < 3000) { esp_light_sleep_start(); delay(1); } else delay(50);
+    int x, y;
+    tapped = touch(x, y);
+    if (tapped || !digitalRead(BOOT)) { if (settled) break; since = millis(); }
+    else if (millis() - since > 1000) settled = true;
+  }
+  for (uint32_t from = millis(); !digitalRead(BOOT) && millis() - from < 5000;) delay(10);  // or it would count as a press after the restart
+  USB_SERIAL_JTAG.conf0.usb_pad_enable = 1;
+  snprintf(why, sizeof why, "woken by %s, touch %d %u/%u", tapped ? "a tap" : "BOOT", touch_points(), (unsigned)answered, (unsigned)asked);
+  return why;
 }
 
 }

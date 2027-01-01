@@ -69,9 +69,14 @@ static const float BUTTON_Y = fit(226, 168), BUTTON_W = fit(200, 140), BUTTON_H 
 
 Picture::Button Picture::button(float x, float y) const {
   if (updating_ >= 0 || message_[0]) return NONE;
-  if (!asking_) return offered_[0] && online_ && x < 66 && y < 66 ? ARROW : NONE;
+  if (!asking_ && !bedtime_) {
+    if (x >= 66) return NONE;
+    if (offered_[0] && online_ && y < 58) return ARROW;
+    return moon_ && state_ == IDLE && fabsf(y - moon_y()) < 36 ? MOON : NONE;
+  }
   if (y < BUTTON_Y - 12) return NONE;
-  return x < WIDTH / 2.f ? LATER : UPDATE;
+  if (asking_) return x < WIDTH / 2.f ? LATER : UPDATE;
+  return x < WIDTH / 2.f ? STAY : SLEEP;
 }
 
 bool Picture::scene(const uint8_t* data, size_t size) {
@@ -246,6 +251,13 @@ void Picture::words(Canvas& c, const char* s, float bottom, float size, uint32_t
   for (int i = 0; i < count; i++) c.text(start[i], length[i], { WIDTH / 2.f, bottom - (count - 1 - i) * size * 1.25f }, size, colour);
 }
 
+void Picture::choices(Canvas& c, const char* no, const char* yes) const {
+  c.round(LATER_X, BUTTON_Y, BUTTON_W, BUTTON_H, 18, 0x2a3a34);
+  c.round(UPDATE_X, BUTTON_Y, BUTTON_W, BUTTON_H, 18, mood_);
+  c.text(no, strlen(no), { LATER_X + BUTTON_W / 2, BUTTON_Y + fit(42, 36) }, fit(24, 20), INK);
+  c.text(yes, strlen(yes), { UPDATE_X + BUTTON_W / 2, BUTTON_Y + fit(42, 36) }, fit(24, 20), DARK);
+}
+
 void Picture::draw(Canvas& c, const uint8_t* rings) const {
   const uint8_t* ring = rings + c.left * HEIGHT;
   uint16_t* pixel = c.pixels;
@@ -269,11 +281,7 @@ void Picture::draw(Canvas& c, const uint8_t* rings) const {
     words(c, title, fit(66, 46), fit(30, 24), mood_, 1);
     words(c, "This box has " VERSION ". Update it now?", fit(122, 82), fit(22, 16), INK, 2);
     words(c, "It takes about a minute, and I can't hear you until it's done", fit(184, 136), fit(18, 14), DIM, 2);
-    c.round(LATER_X, BUTTON_Y, BUTTON_W, BUTTON_H, 18, 0x2a3a34);
-    c.round(UPDATE_X, BUTTON_Y, BUTTON_W, BUTTON_H, 18, mood_);
-    c.text("Later", 5, { LATER_X + BUTTON_W / 2, BUTTON_Y + fit(42, 36) }, fit(24, 20), INK);
-    c.text("Update", 6, { UPDATE_X + BUTTON_W / 2, BUTTON_Y + fit(42, 36) }, fit(24, 20), DARK);
-    return;
+    return choices(c, "Later", "Update");
   }
   if (message_[0]) {
     words(c, title_, fit(52, 40), fit(28, 21), mood_, 1);
@@ -285,6 +293,13 @@ void Picture::draw(Canvas& c, const uint8_t* rings) const {
       s += n + (end ? 1 : 0);
     }
     return;
+  }
+
+  if (bedtime_) {
+    words(c, "Time for bed?", fit(66, 46), fit(30, 24), mood_, 1);
+    words(c, counting() ? "A timer is running, and I won't ring here while I sleep" : "I can't hear you or ring here while I sleep", fit(140, 102), fit(22, 16), INK, 2);
+    words(c, "Tap the screen to wake me", fit(188, 142), fit(18, 14), DIM, 2);
+    return choices(c, "Stay up", "Sleep");
   }
 
   float k = show_;
@@ -312,6 +327,11 @@ void Picture::draw(Canvas& c, const uint8_t* rings) const {
     Point down[] = { { 23, 31 }, { 30, 38 }, { 37, 31 } };
     c.line({ 30, 21 }, { 30, 37 }, 3.5f, DARK);
     c.lines(down, 3, 3.5f, DARK);
+  }
+  if (moon_ && state_ == IDLE) {
+    c.oval({ 30, moon_y() }, 17, 17, 0x2a3a34);
+    c.oval({ 29, moon_y() }, 9, 9, INK);
+    c.oval({ 34, moon_y() - 3 }, 8, 8, 0x2a3a34);
   }
   if (muted_) {
     c.round(WIDTH - 34, 14, 12, 20, 6, DIM);

@@ -3,6 +3,10 @@
 The server and the desk box share one version number and are released together. Up to 0.6 they were only counted for the box,
 as "revision 6" and so on; the numbers here are the same ones with 0. in front.
 
+## 0.9.2 "Good Night, boB"
+- Rename a device: Settings > Devices > Rename. It keeps its key, so there's nothing to change on the box.
+- Put a desk box to sleep: the Sleep button next to it in Settings, or a little moon in the corner of its screen, which you switch on there under Screen. Everything is off then, also the microphone and Wi-Fi, so it can't hear you or ring. Tap its screen or press BOOT to wake it. Turning its power off and on does too.
+
 ## 0.9.0 "Without Others, It's No Fun"
 - The same boB as 0.8.7 under a new number: everything from the 0.8 versions, ready to share with others.
 

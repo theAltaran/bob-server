@@ -306,7 +306,7 @@ const Settings = (() => {
     usb: "Too old to update over Wi-Fi. Load it by USB once", none: `There's no ${me.version} for this kind of box`,
   })[b.update] || "";
   function about(b) {  // the lines under a box's name
-    const lines = [`${b.model} · version ${b.version}`, b.on ? level(b.battery) : "Off or out of reach" + (b.battery ? `. ${level(b.battery)} on ${when(b.battery.at)}` : ""), standing(b)];
+    const lines = [`${b.model} · version ${b.version}`, b.on ? level(b.battery) : (b.asleep ? "Asleep. Tap its screen to wake it" : "Off or out of reach") + (b.battery ? `. ${level(b.battery)} on ${when(b.battery.at)}` : ""), standing(b)];
     return lines.filter(Boolean).map(line => el("small", "", line));
   }
   function updates() {  // for admins: try it on one box, then send it to the rest
@@ -330,17 +330,21 @@ const Settings = (() => {
     if (!me || !box.open) return;
     me.boxes = [...me.boxes.filter(x => x.id !== b.id), b].sort((x, y) => x.id - y.id);
     $("box" + b.id)?.replaceChildren(...about(b));
+    if ($("nap" + b.id)) $("nap" + b.id).hidden = !b.sleeps;
     updates();
   }
   const unfolded = new Set();  // the boxes whose Screen part is open, as every change draws this again
   function screen(b) {  // its light. It shows a change right away
     const idle = choice("When nobody needs boB", Object.entries(me.screens.idle), b.idle);
     const bright = choice("Brightness", Object.entries(me.screens.bright).sort((x, y) => y[0] - x[0]), String(b.bright));
-    idle.input.onchange = bright.input.onchange = () => act("/boxes/light", { id: b.id, idle: idle.input.value, bright: +bright.input.value },
+    const save = () => act("/boxes/light", { id: b.id, idle: idle.input.value, bright: +bright.input.value, moon: moon.input.checked },
       b.on ? "Saved." : "Saved. The box gets it when it's back on.");
+    const moon = check("Show a sleep button on it: a little moon in the corner", b.moon, save);
+    idle.input.onchange = bright.input.onchange = save;
     const place = more("Screen", el("div", "stack"));
     place.open = unfolded.has(b.id); place.ontoggle = () => unfolded[place.open ? "add" : "delete"](b.id);
-    place.lastChild.append(idle, bright, el("small", "", "He lights up again for “Hey Bob”, a tap, an alarm or news, and stays on while a timer counts down."));
+    place.lastChild.append(idle, bright, moon, el("small", "", "He lights up again for “Hey Bob”, a tap, an alarm or news, and stays on while a timer counts down."),
+      el("small", "", "Asleep is different: the screen, microphone and Wi-Fi are off, so he can't hear you or ring there until someone taps the screen."));
     return place;
   }
   function devices() {
@@ -348,7 +352,13 @@ const Settings = (() => {
     show("s-devices", may || me.keys.length || me.boxes.length);
     const list = me.keys.map(k => {
       const item = el("div", "item"), head = el("div", "row"), can = k.permissions.map(p => me.all[p]).join(", ");
-      head.append(el("strong", "", k.name), button("Remove", () => confirm(`Remove ${k.name}? Its key stops working right away.`) && act("/account/keys/delete", { id: k.id }, "Removed.")));
+      const nap = button("Sleep", () => confirm(`Put ${k.name} to sleep? It can't hear you, ring alarms or show timers until someone taps its screen.`) && act("/boxes/sleep", { id: k.id }, `${k.name} is going to sleep.`));
+      nap.id = "nap" + k.id; nap.hidden = !me.boxes.find(b => b.id === k.id)?.sleeps;
+      head.append(el("strong", "", k.name), button("Rename", () => {
+        const name = input("New name", "text", "off"); name.input.value = k.name;
+        const f = form([name], "Save name", () => act("/account/keys/rename", { id: k.id, name: name.input.value }, "Renamed."));
+        f.append(button("Cancel", () => f.replaceWith(head))); head.replaceWith(f); name.input.select();
+      }), nap, button("Remove", () => confirm(`Remove ${k.name}? Its key stops working right away.`) && act("/account/keys/delete", { id: k.id }, "Removed.")));
       item.append(head, el("small", "", `${can || "Chat only"} · last used ${when(k.seen)}`));
       const mine = me.boxes.find(b => b.id === k.id), info = el("div", "item-lines"); info.id = "box" + k.id;
       if (mine) info.append(...about(mine));

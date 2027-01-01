@@ -25,6 +25,8 @@ int main(int argc, char** argv) {
   if (state == "later") p.offer("0.8", false);
   if (state == "update") { p.offer("0.8", false); p.updating(atoi(argv[4])); }
   if (argc == 6) p.timer(atof(argv[5]) * 1000);
+  if (state == "moon" || state == "bed") p.moon(true);
+  if (state == "bed") p.bedtime(true);
   if (state == "battery") p.battery(atoi(argv[4]));
   if (argc > 6) {
     std::ifstream f(argv[5], std::ios::binary);

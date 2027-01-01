@@ -4,6 +4,7 @@
 // Tap: talk to boB, or stop him talking. Hold for a second: microphone off or on. Slide up or down: volume.
 // When boB's server has another version, the screen asks whether to update, and only a tap on Update does it.
 // A short press of BOOT does the same, in case the touch screen doesn't work.
+// The moon in the corner, if boB's settings show it, puts the box to sleep until it's touched or BOOT is pressed.
 // BOOT button for three seconds: Wi-Fi setup. So does holding the screen for six, but only while there's no connection.
 #include <Arduino.h>
 #include <ArduinoJson.h>
@@ -32,7 +33,7 @@ static Picture picture;
 static uint8_t* rings;
 static StreamBufferHandle_t heard, speech;
 static std::atomic<bool> muted{ false }, connected{ false }, hush{ false };
-static std::atomic<bool> agreed{ false }, updating{ false };  // Update was tapped; a new program is being loaded
+static std::atomic<bool> agreed{ false }, leaving{ false }, updating{ false };  // Update was tapped; going to sleep; a new program is being loaded
 static std::atomic<bool> unproven{ false };  // a new program that hasn't reached boB yet
 static std::atomic<float> level{ 0 };
 static bool sound = false, talking = false;
@@ -40,7 +41,7 @@ static Light light;
 static String why;  // the reason for the last start, for the server's log
 
 // From the network to the screen, and taps the other way.
-enum What { LIGHT, TIMER, ONLINE, FACE, STATE, SCENE, END, NOTE, BATTERY, OFFER, PROGRESS };
+enum What { BED, LIGHT, TIMER, ONLINE, FACE, STATE, SCENE, END, NOTE, BATTERY, OFFER, PROGRESS };
 struct News { What what; int n; uint8_t* data; char text[160]; };
 static QueueHandle_t news, taps;
 
@@ -174,7 +175,8 @@ static void received(Client& c, uint8_t kind, uint8_t* data, size_t size) {
     tell(STATE, s == "listening" ? LISTENING : s == "working" ? WORKING : s == "talking" ? TALKING : IDLE, d["note"] | "");
   }
   else if (t == "timer") tell(TIMER, constrain(d["left"] | 0, 0, 90000000));
-  else if (t == "light") tell(LIGHT, constrain(d["bright"] | 100, 1, 100) | (d["show"] | false) << 8, d["idle"] | "");
+  else if (t == "light") tell(LIGHT, constrain(d["bright"] | 100, 1, 100) | (d["show"] | false) << 8 | (d["moon"] | false) << 9, d["idle"] | "");
+  else if (t == "sleep") tell(BED);
   else if (t == "battery") tell(BATTERY, constrain(d["percent"] | 0, 0, 100));
   else if (t == "end") tell(END, strcmp(d["scene"] | "", "wheel") == 0);
   else if (t == "hush") { hush = sound; while (hush) delay(2); }
@@ -225,7 +227,7 @@ static const char* dial(Client*& client) {  // null if it worked, or what's wron
          code == 404 ? "boB needs updating on the server" : "boB gave a strange answer";
 }
 
-static const char* const TAPS[] = { "tap", "muted", "update" };
+static const char* const TAPS[] = { "tap", "muted", "update", "sleep" };
 
 static void network_task(void*) {
   static uint8_t incoming[2048];
@@ -234,6 +236,7 @@ static void network_task(void*) {
   WiFi.setAutoReconnect(true);
   WiFi.begin(settings.wifi.c_str(), settings.password.c_str());
   for (uint32_t since = millis(), wait = 2000;; delay(wait)) {
+    if (leaving) continue;
     if (WiFi.status() != WL_CONNECTED) {
       wait = 500;
       if (millis() - since > 25000) tell(ONLINE, 0, "can't join your Wi-Fi. Hold BOOT for 3 seconds to change it");
@@ -255,7 +258,7 @@ static void network_task(void*) {
     while (xQueueReceive(taps, &old, 0)) {}
     connected = true;
     tell(ONLINE, 1);
-    send(*client, 1, snprintf((char*)outgoing + 8, 250, "{\"t\":\"hello\",\"model\":\"" MODEL "\",\"version\":\"%s\",\"updates\":true,\"touch\":%d,\"why\":\"%s\"}", VERSION, board::touch_points(), why.c_str()));
+    send(*client, 1, snprintf((char*)outgoing + 8, 250, "{\"t\":\"hello\",\"model\":\"" MODEL "\",\"version\":\"%s\",\"updates\":true,\"sleeps\":true,\"touch\":%d,\"why\":\"%s\"}", VERSION, board::touch_points(), why.c_str()));
     uint32_t last_in = millis(), last_ping = millis(), measured = 0;
     bool ok = true;
     while (ok && client->connected()) {
@@ -302,6 +305,8 @@ static bool wheel = false, coming_wheel = false;
 static char offered[24] = "";  // the version boB has for us, if it isn't this one
 static bool asking = false;
 static uint32_t asked_at = 0;
+static bool moon = false, bedtime = false;  // the sleep button is shown; it was tapped, and the question is on the screen
+static uint32_t bedtime_at = 0, left_at = 0;
 static State doing = IDLE;
 
 static void draw() {
@@ -318,17 +323,28 @@ static void draw() {
   board::light(shine);  // after the picture, or it would first show an old one
 }
 
+static void good_night() {
+  static int sleeping = 3;
+  if (leaving || updating || unproven) return;  // a new program has to reach boB before any restart
+  leaving = true; left_at = millis(); bedtime = false;
+  light.used(left_at);
+  picture.message("Good night", board::touch_points() ? "Tap the screen to wake me" : "Press BOOT to wake me");
+  xQueueSend(taps, &sleeping, 0);
+}
+
 static void hear_news() {
   News e;
   while (xQueueReceive(news, &e, 0)) switch (e.what) {
+    case BED: good_night(); break;
     case LIGHT: {
       Light::Idle idle = Light::named(e.text);
       int bright = e.n & 255;
-      if (e.n >> 8) light.used(millis());  // someone is choosing it now, so show it
-      if (idle == light.idle() && bright == light.bright()) break;
-      light.set(idle, bright);
+      bool button = e.n >> 9 & 1;
+      if (e.n >> 8 & 1) light.used(millis());  // someone is choosing it now, so show it
+      if (idle == light.idle() && bright == light.bright() && button == moon) break;
+      light.set(idle, bright); moon = button;
       Preferences p;  // kept, so a restart at night isn't bright
-      p.begin("bob", false); p.putUChar("idle", idle); p.putUChar("bright", bright); p.end();
+      p.begin("bob", false); p.putUChar("idle", idle); p.putUChar("bright", bright); p.putBool("moon", moon); p.end();
       break;
     }
     case ONLINE:
@@ -382,6 +398,9 @@ static void ask_for_setup(const char* reason) {  // restart into it, so it has t
 static void ask() {  // for a minute, unless there's something else going on. After that it's an arrow in the corner
   if (millis() - asked_at > 60000) asking = false;
   picture.offer(offered, asking && doing == IDLE);
+  if (millis() - bedtime_at > 20000 || doing != IDLE) bedtime = false;
+  picture.bedtime(bedtime);
+  picture.moon(moon && board::touch_points());
 }
 
 static void update_now() {
@@ -398,7 +417,10 @@ static bool pressed_button(int x, int y) {
       if (doing != IDLE) return false;  // stopping an alarm comes first
       asking = true; asked_at = millis(); return true;
     case Picture::UPDATE: update_now(); return true;
-    default: return asking && doing == IDLE;  // a miss does nothing
+    case Picture::MOON: bedtime = true; bedtime_at = millis(); return true;
+    case Picture::STAY: bedtime = false; return true;
+    case Picture::SLEEP: good_night(); return true;
+    default: return bedtime || (asking && doing == IDLE);  // a miss does nothing
   }
 }
 
@@ -407,7 +429,7 @@ static void fingers() {
   static uint32_t from, seen;
   static int start, across, volume;
   int x, y;
-  if (updating) { down = false; return; }
+  if (updating || leaving) { down = false; return; }
   bool now = board::touch(x, y);
   if (now) seen = millis();
   if (now && !down) waking = light.dark();
@@ -459,6 +481,12 @@ void setup() {
   p.begin("bob", false);
   bool asked = p.getBool("setup", false);
   if (asked) p.remove("setup");
+  if (p.getBool("sleep", false)) {  // it restarted to go to sleep, as nothing else is running yet
+    p.remove("sleep");  // so without power for a moment, it wakes up too
+    p.putString("why", board::sleep()); p.end();
+    ESP.restart();
+  }
+  moon = p.getBool("moon", false);
   static const char* const REASONS[] = { "unknown", "power on", "reset pin", "restart", "crash", "interrupt watchdog", "task watchdog", "other watchdog", "deep sleep", "power dip", "sdio" };
   int reason = esp_reset_reason();
   why = reason < 11 ? REASONS[reason] : String(reason);
@@ -479,6 +507,11 @@ void loop() {
   static bool woke = false;  // this press of BOOT did
   uint32_t start = millis();
   hear_news();
+  if (leaving && start - left_at > 2500) {
+    Preferences p;
+    p.begin("bob", false); p.putBool("sleep", true); p.end();
+    ESP.restart();
+  }
   if (doing != IDLE || updating || picture.counting()) light.used(start);
   if (connected) alone = start;
   else if (start - alone > 60000 && start - alone < 61000) light.used(start);  // to show what's wrong, unless boB is only restarting
@@ -487,9 +520,9 @@ void loop() {
   if (unproven && start > 300000) esp_ota_mark_app_invalid_rollback_and_reboot();  // back to the program that worked
   picture.loud(level);
   draw();
-  if (digitalRead(BOOT_BUTTON) || updating) {
+  if (digitalRead(BOOT_BUTTON) || updating || leaving) {
     static int tap = 0;
-    if (pressed && start - pressed > 60 && !updating) {
+    if (pressed && start - pressed > 60 && !updating && !leaving) {
       if (woke) {}
       else if (offered[0] && asking) update_now();
       else if (offered[0] && doing == IDLE) { asking = true; asked_at = start; }

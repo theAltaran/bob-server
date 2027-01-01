@@ -211,7 +211,7 @@ async def test_a_timer_counts_down_on_the_screen(desk):
 async def test_the_screens_light(desk):
     buddy, port, box = desk
     lights = lambda: [{k: v for k, v in t.items() if k != "t"} for t in box.told if t["t"] == "light"]
-    await until(lambda: lights() == [{"idle": "dim-off", "bright": 100, "show": False}])
+    await until(lambda: lights() == [{"idle": "dim-off", "bright": 100, "moon": False, "show": False}])
     box.send(b'{"t":"hello","model":"x","version":"0.8.7"}', 1)
     await until(lambda: buddy.hub.fleet.boxes())
     known = body((await request(port, "GET", "/account"))[1])["boxes"]
@@ -221,11 +221,59 @@ async def test_the_screens_light(desk):
         assert (await request(port, "POST", "/boxes/light", {"id": key, **wrong}))[0] == 400
     assert (await request(port, "POST", "/boxes/light", {"id": 99, "idle": "off", "bright": 50}))[0] == 404
     assert (await request(port, "POST", "/boxes/light", {"id": key, "idle": "off", "bright": 20}))[0] == 200
-    await until(lambda: lights()[-1] == {"idle": "off", "bright": 20, "show": True})
+    await until(lambda: lights()[-1] == {"idle": "off", "bright": 20, "moon": False, "show": True})
     buddy.hub.fleet.seen(key, "x", "0.8.8", True)  # an update keeps it
-    assert buddy.hub.fleet.light(key) == {"idle": "off", "bright": 20}
+    assert buddy.hub.fleet.light(key) == {"idle": "off", "bright": 20, "moon": False}
     _, guest = await add(port, "guest")
     assert (await request(port, "POST", "/boxes/light", {"id": key, "idle": "on", "bright": 100}, headers=guest))[0] == 404
+
+
+async def test_a_new_name(desk):
+    buddy, port, box = desk
+    box.send(b'{"t":"hello","model":"x","version":"0.9.1"}', 1)
+    await until(lambda: buddy.hub.fleet.boxes())
+    key = buddy.hub.fleet.boxes()[0]["id"]
+    for wrong in ("", "  ", "x" * 33, "<b>"):
+        assert (await request(port, "POST", "/account/keys/rename", {"id": key, "name": wrong}))[0] == 400
+    assert (await request(port, "POST", "/account/keys/rename", {"id": 99, "name": "Kitchen"}))[0] == 404
+    _, guest = await add(port, "guest")
+    assert (await request(port, "POST", "/account/keys/rename", {"id": key, "name": "Mine"}, headers=guest))[0] == 404
+    assert (await request(port, "POST", "/account/keys/rename", {"id": key, "name": " Kitchen "}))[0] == 200
+    got = body((await request(port, "GET", "/account"))[1])
+    assert got["keys"][0]["name"] == got["boxes"][0]["name"] == "Kitchen"
+    await until(lambda: [b._who.device for b in buddy.hub.boxes] == ["Kitchen"])  # still connected, and knows it
+    assert not box.closed
+
+
+async def test_bedtime(desk):
+    buddy, port, box = desk
+    mine = lambda: buddy.hub.boxes_known()[0]
+    box.send(b'{"t":"hello","model":"x","version":"0.9.0"}', 1)
+    await until(lambda: buddy.hub.fleet.boxes())
+    key = mine()["id"]
+    assert not mine()["sleeps"] and (await request(port, "POST", "/boxes/sleep", {"id": key}))[0] == 409  # its program is too old
+    assert (await request(port, "POST", "/boxes/light", {"id": key, "idle": "on", "bright": 50, "moon": True}))[0] == 200
+    await until(lambda: box.told[-1] == {"t": "light", "idle": "on", "bright": 50, "moon": True, "show": True})
+    assert (await request(port, "POST", "/boxes/light", {"id": key, "idle": "on", "bright": 100}))[0] == 200
+    assert buddy.hub.fleet.light(key)["moon"]
+    box.send(b'{"t":"hello","model":"x","version":"0.9.1","sleeps":true}', 1)
+    await until(lambda: mine()["sleeps"])
+    _, guest = await add(port, "guest")
+    assert (await request(port, "POST", "/boxes/sleep", {"id": key}, headers=guest))[0] == 404
+    assert (await request(port, "POST", "/boxes/sleep", {"id": key}))[0] == 200
+    await until(lambda: box.told[-1] == {"t": "sleep"})
+    assert not mine()["asleep"]  # not until it says so
+    box.send(b'{"t":"sleep"}', 1)
+    await until(lambda: box.closed and mine()["asleep"])
+    assert not mine()["on"] and (await request(port, "POST", "/boxes/sleep", {"id": key}))[0] == 409
+    again = await dial(port, await make_key(port))  # another box doesn't change that
+    again.send(b'{"t":"hello","model":"x","version":"0.9.1","sleeps":true}', 1)
+    await until(lambda: len(buddy.hub.boxes_known()) == 2)
+    assert mine()["asleep"]
+    again.task.cancel()
+    again.writer.close()
+    buddy.hub.fleet.seen(key, "x", "0.9.1", True)
+    assert not mine()["asleep"]
 
 
 def test_boxes_from_before_have_a_light_too(tmp_path):
@@ -234,7 +282,7 @@ def test_boxes_from_before_have_a_light_too(tmp_path):
     store._write("INSERT INTO boxes (key, version) VALUES (3, '0.8.6')")
     for _ in range(2):
         fleet = Fleet(store)
-    assert fleet.light(3) == {"idle": "dim-off", "bright": 100}
+    assert fleet.light(3) == {"idle": "dim-off", "bright": 100, "moon": False}
 
 
 @pytest.mark.skipif(not shutil.which("g++"), reason="needs a C++ compiler")

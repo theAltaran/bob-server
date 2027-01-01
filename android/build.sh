@@ -12,7 +12,7 @@ KEYS=${KEYS:-$HOME/.config/bob-android}
 cd "$(dirname "$0")"
 tools=$ANDROID_HOME/build-tools/36.0.0 jar=$ANDROID_HOME/platforms/android-36/android.jar
 version=$(sed -n 's/^VERSION = "\(.*\)"/\1/p' ../buddy/__init__.py)
-code=$(echo "$version" | awk -F. '{ print $1 * 10000 + $2 * 100 + $3 }')  # 0.8.2 is 802: must grow with every version
+code=$(echo "$version" | awk -F. '{ print (($1 * 100 + $2) * 100 + $3) * 100 + $4 }')  # 0.9.2.1 is 90201: must grow with every version
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 "$tools/aapt2" compile --dir res -o "$work/res.zip"

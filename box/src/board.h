@@ -21,6 +21,10 @@ bool turned();
 bool touch(int& x, int& y);
 int touch_points();  // how many fingers it can follow, 0 if the touch chip hasn't answered
 
+// Everything off but a look for a finger or the BOOT button, ten times a second. Comes back when there is one: restart then.
+// Only for right after begin(), before Wi-Fi or sound are in use.
+const char* sleep();  // what woke it
+
 int battery();  // millivolts. About 4200 on USB power without a battery
 
 // Sound: 16 kHz, 16-bit, one channel, both directions at once.

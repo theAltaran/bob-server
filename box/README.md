@@ -19,6 +19,10 @@ The Wi-Fi password and device key are stored unencrypted on the box: if you lose
 or news lights it up; while it's off, the first tap does nothing else. In boB's settings, under Devices, you can change that and the brightness for
 each box. While a timer runs, the screen stays on and shows the time left. It also lights up when it can't reach boB for a minute.
 
+**Sleep:** the Sleep button in boB's settings, under Devices, or the moon in the corner of the screen, which you can switch on there under Screen. The screen,
+microphone, speaker and Wi-Fi are off then, so the box uses much less power, but it can't hear you, ring alarms or update. A tap on the screen or a short press of BOOT wakes
+it (only BOOT on a board without touch), and so does turning its power off and on. With a battery in it, pulling the USB plug isn't enough for that.
+
 **Battery:** ask "how's your battery?", or look in boB's settings under Devices. The level is worked out from the voltage, so it's rough.
 The board can't tell when it's plugged in: the level reads high while it is, even with no battery.
 
@@ -65,7 +69,8 @@ A box older than 0.7 has to be updated by USB. A box trusts its server for this,
 |---|---|
 | binary | 80 ms of microphone sound: 16 kHz, 16-bit, mono |
 | `{"t":"tap"}`, `{"t":"muted"}` | touched; microphone switched off |
-| `{"t":"hello"}` `model` `version` `updates` `touch` `why` | just connected; which kind of box, whether it can update over Wi-Fi, how many fingers its screen can follow, and why it last started |
+| `{"t":"sleep"}` | going to sleep; it connects again when it's woken |
+| `{"t":"hello"}` `model` `version` `updates` `sleeps` `touch` `why` | just connected; which kind of box, whether it can update over Wi-Fi and go to sleep, how many fingers its screen can follow, and why it last started |
 | `{"t":"update"}`, `{"t":"failed"}` `why` | Update was tapped; it didn't work |
 | `{"t":"battery"}` `mv` | battery voltage in millivolts, on connecting and every 30 seconds |
 
@@ -80,7 +85,8 @@ A box older than 0.7 has to be updated by USB. A box trusts its server for this,
 | `face` `face` `caption` | how boB looks |
 | `state` `state` `note` | `idle`, `listening`, `working` or `talking`; something to show for a moment |
 | `timer` `left` | count down this many milliseconds; 0 for no timer |
-| `light` `idle` `bright` `show` | what the screen does when idle (`dim-off`, `dim`, `off` or `on`), its brightness in percent, and whether to light up now to show it |
+| `sleep` | go to sleep until someone touches it |
+| `light` `idle` `bright` `moon` `show` | what the screen does when idle (`dim-off`, `dim`, `off` or `on`), its brightness in percent, whether to show the sleep button, and whether to light up now to show it |
 | `battery` `percent` | show the battery gauge for a moment |
 | `scene` `scene` `size`, `end` | a stick figure scene is coming; stop it |
 | `hush` | throw away waiting sound |

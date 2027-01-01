@@ -293,6 +293,10 @@ class Accounts:
                     _sha(token), who.user, good_name(name), ",".join(sorted(wanted)), int(time.time()))
         return token
 
+    def rename_key(self, who: Who, key: int, name: str) -> None:
+        if not self._write("UPDATE keys SET name = ? WHERE id = ? AND user = ?", good_name(name), key, who.user).rowcount:
+            raise Refused(404, "I don't know that device.")
+
     def delete_key(self, who: Who, key: int) -> None:
         if not self._write("DELETE FROM keys WHERE id = ? AND user = ?", key, who.user).rowcount:
             raise Refused(404, "That device is already gone.")

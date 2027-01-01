@@ -28,7 +28,9 @@ class Picture {
   // Asking to update. `version` "" for nothing to ask; while not `asking` it's only an arrow in the corner.
   void offer(const char* version, bool asking);
   void updating(int percent) { updating_ = percent; }  // the whole screen, while a new program loads. -1 to stop
-  enum Button { NONE, LATER, UPDATE, ARROW };
+  void moon(bool shown) { moon_ = shown; }  // the sleep button, in the corner
+  void bedtime(bool asking) { bedtime_ = asking; }  // asking whether to sleep
+  enum Button { NONE, LATER, UPDATE, ARROW, MOON, STAY, SLEEP };
   Button button(float x, float y) const;  // what's under a finger
   void message(const char* title, const char* words);  // the whole screen as text, e.g. for setup. Lines split by \n; "" to stop
   bool scene(const uint8_t* data, size_t size);  // must stay valid until scene_over()
@@ -43,13 +45,15 @@ class Picture {
   void expression(Canvas& c, const Place& at) const;
   void stage(Canvas& c, const Place& at) const;
   void countdown(Canvas& c) const;
+  void choices(Canvas& c, const char* no, const char* yes) const;
+  float moon_y() const { return offered_[0] && online_ ? 84 : 30; }  // below the arrow
   void words(Canvas& c, const char* s, float bottom, float size, uint32_t colour, int most) const;
   static const Antic ANTICS[];
 
   uint32_t now_ = 0, face_at_ = 0, scene_at_ = 0, note_until_ = 0, volume_until_ = 0, battery_until_ = 0, timer_ = 0, blink_at_ = 3000, antic_at_ = 4000, antic_until_ = 0, seed_ = 1;
   Face face_ = CONTENT;
   State state_ = IDLE;
-  bool asking_ = false, online_ = false, muted_ = false, loops_ = false, lowers_ = false;
+  bool asking_ = false, moon_ = false, bedtime_ = false, online_ = false, muted_ = false, loops_ = false, lowers_ = false;
   int volume_ = 0, battery_ = 0, updating_ = -1, antic_ = -1, fps_ = 20;
   float mouth_ = 0, show_ = 0, gaze_x_ = 0, gaze_y_ = 0, blink_ = 1, drop_ = 0;
   uint32_t mood_ = 0x58c98b;

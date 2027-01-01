@@ -412,7 +412,8 @@ class Hub:
                       else "updating" if box and box.updating else "ready" if not sent else "asking" if box else "queued")
             out.append({"id": row["id"], "user": row["user"], "owner": row["owner"], "name": row["name"], "version": row["version"],
                         "model": firmware.MODELS.get(row["model"], row["model"] or "Unknown kind"), "on": box is not None,
-                        "battery": self.battery(row["id"]), "update": update, "idle": row["idle"], "bright": row["bright"]})
+                        "battery": self.battery(row["id"]), "update": update, "idle": row["idle"], "bright": row["bright"],
+                        "moon": bool(row["moon"]), "asleep": bool(row["asleep"]) and box is None, "sleeps": box is not None and box.sleeps})
         return out
 
     def tell_box(self, key: int) -> None:
@@ -422,19 +423,41 @@ class Hub:
             for user in {got["user"], *(p["id"] for p in self.accounts.people() if p["admin"])}:
                 self.web.broadcast(user, "box", got)
 
-    async def set_light(self, who: Who, key: int, idle: str, bright: int) -> None:
-        """How bright one of someone's own boxes is, and what its screen does when nobody needs it."""
+    async def set_light(self, who: Who, key: int, idle: str, bright: int, moon: bool | None = None) -> None:
+        """How bright one of someone's own boxes is, what its screen does when nobody needs it, and whether it shows the sleep button."""
         if not any(b["id"] == key and b["user"] == who.user for b in self.fleet.boxes()):
             raise Refused(404, "I don't know that box.")
         if idle not in IDLE or bright not in BRIGHT:
             raise Refused(400, "Pick one from the list.")
-        self.fleet.set_light(key, idle, bright)
+        self.fleet.set_light(key, idle, bright, self.fleet.light(key)["moon"] if moon is None else moon)
         for box in [b for b in self.boxes if b.key == key]:
             try:
                 await box.light(show=True)
             except OSError:
                 pass  # it gets this when it's back
         self.tell_box(key)
+
+    def rename_box(self, who: Who, key: int, name: str) -> None:
+        """Or any other device."""
+        self.accounts.rename_key(who, key, name)
+        self.changed(who.user)
+        self.tell_box(key)
+
+    async def sleep_box(self, who: Who, key: int) -> None:
+        """Until someone touches it. It says when it's going: see box.py."""
+        if not any(b["id"] == key and b["user"] == who.user for b in self.fleet.boxes()):
+            raise Refused(404, "I don't know that box.")
+        box = next((b for b in self.boxes if b.key == key), None)
+        if box is None:
+            raise Refused(409, "That box is off, asleep or out of reach.")
+        if box.updating:
+            raise Refused(409, "It's updating. Try again in a minute.")
+        if not box.sleeps:
+            raise Refused(409, "That box needs its update first.")
+        try:
+            await box.sleep()
+        except OSError:
+            raise Refused(409, "That box just went out of reach.") from None
 
     async def send_update(self, who: Who, key: int | None) -> None:
         """Let one box, or with None every box, have this server's version. Each still asks on its screen first."""

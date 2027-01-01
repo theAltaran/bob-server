@@ -238,6 +238,8 @@ class Web:
             hub.weather.forget_key()
         elif path == "/account/keys":
             reply["key"] = accounts.add_key(who, _text(data, "name"), data.get("permissions", []))
+        elif path == "/account/keys/rename":
+            hub.rename_box(who, _id(data), _text(data, "name"))
         elif path == "/account/keys/delete":
             accounts.delete_key(who, _id(data))
             hub.changed(who.user)
@@ -272,7 +274,10 @@ class Web:
         elif path == "/boxes/send":
             await hub.send_update(who, None if data.get("all") is True else _id(data))
         elif path == "/boxes/light":
-            await hub.set_light(who, _id(data), _text(data, "idle"), data.get("bright") if type(data.get("bright")) is int else 0)
+            await hub.set_light(who, _id(data), _text(data, "idle"), data.get("bright") if type(data.get("bright")) is int else 0,
+                                data["moon"] if type(data.get("moon")) is bool else None)
+        elif path == "/boxes/sleep":
+            await hub.sleep_box(who, _id(data))
         elif path == "/people":
             email = hub.signin.check_new_address(_text(data, "email") if "email" in data else "")
             person = await asyncio.to_thread(accounts.add_person, who, _text(data, "name"), _text(data, "password"), data.get("permissions", []))
