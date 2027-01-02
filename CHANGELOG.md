@@ -3,6 +3,9 @@
 The server and the desk box share one version number and are released together. Up to 0.6 they were only counted for the box,
 as "revision 6" and so on; the numbers here are the same ones with 0. in front.
 
+## 0.9.2.2 "Push It, Push It Real Good"
+- Nothing new in what boB does. It was the first update sent to desk boxes without a tap, and that works.
+
 ## 0.9.2.1 "It's Alive (2.8")"
 - The 2.8" box runs on a real board.
 - Change a desk box's volume in Settings > Devices. It follows what you do on the box too.
