@@ -110,3 +110,43 @@ async def test_one_box_first_and_then_the_rest(desk):  # noqa: F811
     await until(lambda: len(buddy.hub.boxes) == 1)
     assert (await request(port, "POST", "/people/delete", {"id": sam_id}))[0] == 200
     assert [b["id"] for b in await boxes(port)] == [mine["id"]]
+
+
+async def test_an_update_nobody_has_to_tap(desk):  # noqa: F811
+    buddy, port, box = desk
+    offers = lambda b: [t.get("now", False) for t in b.told if t["t"] == "offer"]
+    box.send(hello("0.9.2"), 1)
+    await until(lambda: buddy.hub.boxes_known())
+    known = (await boxes(port))[0]
+    _, sam = await add(port, "Sam", ["devices"])
+    assert not known["pushes"] and (await request(port, "POST", "/boxes/send", {"id": known["id"], "now": True}))[0] == 409  # too old
+    assert (await request(port, "POST", "/boxes/send", {"id": known["id"], "now": True}, headers=sam))[0] == 403
+    assert (await request(port, "POST", "/boxes/send", {"all": True, "now": True}))[0] == 200
+    await until(lambda: offers(box) == [False])  # so this one asks
+    assert (await boxes(port))[0]["update"] == "asking"
+    box.send(hello("0.9.2.1.5"), 1)
+    await until(lambda: offers(box) == [False, True])
+    assert (await boxes(port))[0]["update"] == "pushing"
+    box.send(b'{"t":"update"}', 1)
+    await until(lambda: len(box.program) >= len(firmware.program(BOARD)))
+    assert (await boxes(port))[0]["update"] == "updating"
+    box.send(b'{"t":"failed","why":"bad flash"}', 1)
+    await until(lambda: not any(b.updating for b in buddy.hub.boxes))
+    assert (await boxes(port))[0]["update"] == "asking"  # not again and again
+
+
+def test_which_versions_can_be_pushed_to_and_how_often(tmp_path):
+    from buddy.fleet import Fleet, can_push
+    from buddy.store import Store
+    assert [v for v in ("0.6", "0.9.2", "0.9.2.1", "0.9.2.10", "0.9.3", "1.0", "", "x", "0.9.x") if can_push(v)] == ["0.9.2.1", "0.9.2.10", "0.9.3", "1.0"]
+    fleet = Fleet(Store(tmp_path / "a.db"))
+    for key in (1, 2):
+        fleet.seen(key, BOARD, "0.9.2.1", True)
+    fleet.push(1)
+    assert (fleet.pushed(1), fleet.pushed(2), fleet.sent(2)) == (True, False, False)
+    fleet.push(None)
+    assert fleet.pushed(2) and not fleet.pushed(0)
+    fleet.tried(1), fleet.tried(1)
+    assert fleet.pushed(1)
+    fleet.tried(1)
+    assert not fleet.pushed(1) and fleet.sent(1) and fleet.pushed(2)

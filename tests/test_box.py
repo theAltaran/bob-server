@@ -245,6 +245,33 @@ async def test_a_new_name(desk):
     assert not box.closed
 
 
+async def test_the_volume(desk):
+    buddy, port, box = desk
+    mine = lambda: buddy.hub.boxes_known()[0]
+    told = lambda: [t["percent"] for t in box.told if t["t"] == "volume"]
+    box.send(b'{"t":"hello","model":"x","version":"0.9.2"}', 1)
+    await until(lambda: buddy.hub.fleet.boxes())
+    key = mine()["id"]
+    assert mine()["volume"] is None and (await request(port, "POST", "/boxes/volume", {"id": key, "percent": 40}))[0] == 409  # its program is too old
+    box.send(b'{"t":"hello","model":"x","version":"0.9.2.1","volume":100}', 1)
+    await until(lambda: mine()["volume"] == 100)
+    for wrong in (101, -1, "40", 40.5, True, None):
+        assert (await request(port, "POST", "/boxes/volume", {"id": key, "percent": wrong}))[0] == 400
+    _, guest = await add(port, "guest")
+    assert (await request(port, "POST", "/boxes/volume", {"id": key, "percent": 40}, headers=guest))[0] == 404
+    before = box.sound
+    assert (await request(port, "POST", "/boxes/volume", {"id": key, "percent": 40}))[0] == 200
+    await until(lambda: told() == [40] and box.sound > before)  # with a ding, to hear it
+    assert mine()["volume"] == 40
+    box.send(b'{"t":"volume","percent":300}', 1)
+    box.send(b'{"t":"volume","percent":65}', 1)  # a finger on the box
+    await until(lambda: mine()["volume"] == 65)
+    assert told() == [40]
+    box.writer.close()
+    await until(lambda: not mine()["on"])
+    assert mine()["volume"] is None and (await request(port, "POST", "/boxes/volume", {"id": key, "percent": 40}))[0] == 409
+
+
 async def test_bedtime(desk):
     buddy, port, box = desk
     mine = lambda: buddy.hub.boxes_known()[0]

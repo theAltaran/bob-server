@@ -32,7 +32,7 @@ class Picture {
   void bedtime(bool asking) { bedtime_ = asking; }  // asking whether to sleep
   enum Button { NONE, LATER, UPDATE, ARROW, MOON, STAY, SLEEP };
   Button button(float x, float y) const;  // what's under a finger
-  void message(const char* title, const char* words);  // the whole screen as text, e.g. for setup. Lines split by \n; "" to stop
+  void message(const char* title, const char* words);  // the whole screen as text, e.g. for setup. Lines split by \n, big after a \1; "" to stop
   bool scene(const uint8_t* data, size_t size);  // must stay valid until scene_over()
   void end_scene() { data_ = nullptr; }
   bool scene_over() const { return !data_; }

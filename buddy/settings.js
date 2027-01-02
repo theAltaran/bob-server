@@ -302,13 +302,14 @@ const Settings = (() => {
   const standing = b => ({
     ready: me.admin ? `${me.version} is ready to send` : `${me.version} is out. It comes here once an admin sends it`,
     asking: `Asking on its screen whether to update to ${me.version}. If the question is gone, tap the arrow in its corner`,
-    queued: `Sent ${me.version}. It will ask on its screen when it's back on`, updating: `Updating to ${me.version}…`,
+    queued: `Sent ${me.version}. It will ask on its screen when it's back on`, pushing: b.on ? `Updates to ${me.version} by itself, as soon as nobody needs it` : `Updates to ${me.version} by itself when it's back on`, updating: `Updating to ${me.version}…`,
     usb: "Too old to update over Wi-Fi. Load it by USB once", none: `There's no ${me.version} for this kind of box`,
   })[b.update] || "";
   function about(b) {  // the lines under a box's name
     const lines = [`${b.model} · version ${b.version}`, b.on ? level(b.battery) : (b.asleep ? "Asleep. Tap its screen to wake it" : "Off or out of reach") + (b.battery ? `. ${level(b.battery)} on ${when(b.battery.at)}` : ""), standing(b)];
     return lines.filter(Boolean).map(line => el("small", "", line));
   }
+  let urgent = false;  // the box for an emergency is ticked
   function updates() {  // for admins: try it on one box, then send it to the rest
     const place = $("boxUpdates"), old = me.boxes.filter(b => b.update);
     if (!place) return;
@@ -318,12 +319,19 @@ const Settings = (() => {
       const row = el("div", "row"), words = el("div", "");
       words.append(el("strong", "", b.name + (b.user === me.id ? "" : ` (${b.owner}'s)`)), ...about(b));
       row.append(words);
-      if (b.update === "ready") row.append(button("Send update", () => act("/boxes/send", { id: b.id }, `Sent. ${b.name} asks on its screen first.`)));
+      const now = urgent && b.pushes;  // then also for one that was already sent it, and is waiting for a tap
+      if (b.update === "ready" || (now && ["asking", "queued"].includes(b.update))) row.append(button(now ? "Update now" : "Send update", () =>
+        (!now || confirm(`Update ${b.name} without asking on its screen? It takes about a minute, and it can't hear you until it's done.`)) &&
+          send({ id: b.id, now }, now ? `${b.name} updates by itself.` : `Sent. ${b.name} asks on its screen first.`)));
       return row;
     });
-    const card = [el("strong", "", `boB ${me.version} for your boxes`), el("small", "", "Try it on one box first, then send it to the rest. Each box asks on its own screen, and changes nothing until someone taps Update there."), ...rows];
-    if (old.some(b => b.update === "ready")) card.push(button("Send to all boxes", () =>
-      confirm(`Send ${me.version} to every box? Each still asks on its screen first. Boxes that are off get it when they're back.`) && act("/boxes/send", { all: true }, "Sent to all boxes.")));
+    const send = (data, done) => { urgent = false; return act("/boxes/send", data, done); };  // only ever for one push
+    const tick = check("Emergency: update without asking", urgent, on => { urgent = on; updates(); });
+    const card = [el("strong", "", `boB ${me.version} for your boxes`), el("small", "", "Try it on one box first, then send it to the rest. Each box asks on its own screen, and changes nothing until someone taps Update there."), ...rows,
+      tick, el("small", "", "Tick this to skip that question, for the next one you send only. The box waits until nobody is talking to it." + (old.every(b => b.pushes) ? "" : " Boxes older than 0.9.2.1 still ask."))];
+    if (old.some(b => b.update === "ready" || (urgent && b.pushes && ["asking", "queued"].includes(b.update)))) card.push(button(urgent ? "Update all boxes now" : "Send to all boxes", () =>
+      confirm(urgent ? `Update every box to ${me.version} without asking on their screens? Boxes that are off do it when they're back.` : `Send ${me.version} to every box? Each still asks on its screen first. Boxes that are off get it when they're back.`) &&
+        send({ all: true, now: urgent }, urgent ? "They update by themselves." : "Sent to all boxes.")));
     place.replaceChildren(...card);
   }
   function changed(b) {  // a box connected, went away, updated or measured its battery
@@ -331,7 +339,19 @@ const Settings = (() => {
     me.boxes = [...me.boxes.filter(x => x.id !== b.id), b].sort((x, y) => x.id - y.id);
     $("box" + b.id)?.replaceChildren(...about(b));
     if ($("nap" + b.id)) $("nap" + b.id).hidden = !b.sleeps;
+    $("vol" + b.id)?.show(b);
     updates();
+  }
+  function volume(b) {  // also follows a finger on the box itself
+    const row = el("label", "field"), words = el("span"), i = el("input"); let moving = false;
+    const say = () => { words.textContent = `Volume: ${i.value}%`; };
+    i.type = "range"; i.min = 0; i.max = 100; i.step = 5;
+    i.oninput = () => { moving = true; say(); };
+    i.onchange = () => { moving = false; act("/boxes/volume", { id: b.id, percent: +i.value }, "Volume changed."); };
+    row.id = "vol" + b.id; row.append(words, i);
+    row.show = b => { row.hidden = b.volume === null; if (!moving && b.volume !== null) { i.step = b.volume % 5 ? 1 : 5; i.value = b.volume; say(); } };
+    row.show(b);
+    return row;
   }
   const unfolded = new Set();  // the boxes whose Screen part is open, as every change draws this again
   function screen(b) {  // its light. It shows a change right away
@@ -363,7 +383,7 @@ const Settings = (() => {
       const mine = me.boxes.find(b => b.id === k.id), info = el("div", "item-lines"); info.id = "box" + k.id;
       if (mine) info.append(...about(mine));
       item.append(info);
-      if (mine) item.append(screen(mine));
+      if (mine) item.append(volume(mine), screen(mine));
       return item;
     });
     if (!list.length) list.push(el("p", "status", "No devices yet."));

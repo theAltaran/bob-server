@@ -8,7 +8,7 @@ need the box reloaded.
 **Installing it:** see [INSTALL.md](INSTALL.md). It only takes a web browser.
 
 **Using it.** Say "Hey Bob" or tap the screen. When he asks you something,
-just answer: he listens for six seconds. Tap to stop him talking. Slide up or down for volume. Hold for one second to switch
+just answer: he listens for six seconds. Tap to stop him talking. Slide up or down for volume, or change it in boB's settings, under Devices. Hold for one second to switch
 the microphone off or on. Hold the BOOT button for three seconds to change the Wi-Fi, address or key (or the screen for six, while
 there's no connection). If nobody uses the setup page for three minutes, the box carries on with its old settings.
 
@@ -47,8 +47,8 @@ Loading the complete file erases the box's settings; loading the `update` file f
 **Version:** the box and the server share one number, shown on the box for a few seconds when it first connects, and on its setup screen.
 If they differ, Settings > Devices says so. An admin can send the server's version there, to one box or to all, and then the box asks on its
 screen whether to update. **Update** loads the server's version over Wi-Fi,
-which takes about a minute and keeps the box's settings. **Later** leaves an arrow in the corner to tap when it suits you. Nothing is loaded
-without that tap, or a short press of BOOT, which does the same. The box keeps its old program until the new one has reached boB, and goes back to it if that doesn't happen within 5 minutes.
+which takes about a minute and keeps the box's settings. **Later** leaves an arrow in the corner to tap when it suits you. A short press of BOOT does the same as tapping Update.
+Ticking **Emergency: update without asking** in Settings before sending skips the question once, for boxes that have 0.9.2.1 or later: the box loads it as soon as nobody is talking to it and no timer is running. The box keeps its old program until the new one has reached boB, and goes back to it if that doesn't happen within 5 minutes.
 A box older than 0.7 has to be updated by USB. A box trusts its server for this, so use an https:// address if others use your network. For a new version, see
 "Versions" in the main [README](../README.md).
 
@@ -69,9 +69,10 @@ A box older than 0.7 has to be updated by USB. A box trusts its server for this,
 |---|---|
 | binary | 80 ms of microphone sound: 16 kHz, 16-bit, mono |
 | `{"t":"tap"}`, `{"t":"muted"}` | touched; microphone switched off |
+| `{"t":"volume"}` `percent` | the volume was changed on the box |
 | `{"t":"sleep"}` | going to sleep; it connects again when it's woken |
-| `{"t":"hello"}` `model` `version` `updates` `sleeps` `touch` `why` | just connected; which kind of box, whether it can update over Wi-Fi and go to sleep, how many fingers its screen can follow, and why it last started |
-| `{"t":"update"}`, `{"t":"failed"}` `why` | Update was tapped; it didn't work |
+| `{"t":"hello"}` `model` `version` `updates` `sleeps` `volume` `touch` `why` | just connected; which kind of box, whether it can update over Wi-Fi and go to sleep, its volume, how many fingers its screen can follow, and why it last started |
+| `{"t":"update"}`, `{"t":"failed"}` `why` | Update was tapped, or `now` was true; it didn't work |
 | `{"t":"battery"}` `mv` | battery voltage in millivolts, on connecting and every 30 seconds |
 
 | To the box | |
@@ -79,12 +80,13 @@ A box older than 0.7 has to be updated by USB. A box trusts its server for this,
 | binary `A`... | sound to play, same format |
 | binary `S`... | part of the scene announced last |
 | binary `F`... | part of the new program |
-| `offer` `version` | another version was sent to this box: ask whether to update |
+| `offer` `version` `now` | another version was sent to this box: ask whether to update, or with `now` do it once nobody needs boB |
 | `update` `size` `model` | the new program is coming, for this kind of box |
 | `hello` `gain` | connected; microphone gain, 0 to 7 |
 | `face` `face` `caption` | how boB looks |
 | `state` `state` `note` | `idle`, `listening`, `working` or `talking`; something to show for a moment |
 | `timer` `left` | count down this many milliseconds; 0 for no timer |
+| `volume` `percent` | change the volume, 0 to 100 |
 | `sleep` | go to sleep until someone touches it |
 | `light` `idle` `bright` `moon` `show` | what the screen does when idle (`dim-off`, `dim`, `off` or `on`), its brightness in percent, whether to show the sleep button, and whether to light up now to show it |
 | `battery` `percent` | show the battery gauge for a moment |

@@ -4,7 +4,7 @@
 
 struct Settings {
   String wifi, password, server, key;
-  int volume = 70;
+  int volume = 100;
   bool upside_down = false;
   void load();
   void save() const;

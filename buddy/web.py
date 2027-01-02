@@ -272,10 +272,12 @@ class Web:
             else:
                 raise _HttpError(404, "not found")
         elif path == "/boxes/send":
-            await hub.send_update(who, None if data.get("all") is True else _id(data))
+            await hub.send_update(who, None if data.get("all") is True else _id(data), data.get("now") is True)
         elif path == "/boxes/light":
             await hub.set_light(who, _id(data), _text(data, "idle"), data.get("bright") if type(data.get("bright")) is int else 0,
                                 data["moon"] if type(data.get("moon")) is bool else None)
+        elif path == "/boxes/volume":
+            await hub.set_volume(who, _id(data), data["percent"] if type(data.get("percent")) is int else -1)
         elif path == "/boxes/sleep":
             await hub.sleep_box(who, _id(data))
         elif path == "/people":

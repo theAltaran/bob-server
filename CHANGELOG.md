@@ -3,6 +3,13 @@
 The server and the desk box share one version number and are released together. Up to 0.6 they were only counted for the box,
 as "revision 6" and so on; the numbers here are the same ones with 0. in front.
 
+## 0.9.2.1 "It's Alive (2.8")"
+- The 2.8" box runs on a real board.
+- Change a desk box's volume in Settings > Devices. It follows what you do on the box too.
+- Full volume on a desk box is now what 70% was, as more was too loud. Boxes keep sounding as loud as they did, up to that.
+- For emergencies, an admin can update desk boxes without anyone there to tap: tick "Emergency: update without asking" in Settings > Devices before sending. It counts for that one push, and waits until nobody needs the box. Boxes need this version first, so getting this one still takes a tap.
+- The password and address on a box's setup screen are much bigger.
+
 ## 0.9.2 "Good Night, boB"
 - Rename a device: Settings > Devices > Rename. It keeps its key, so there's nothing to change on the box.
 - Put a desk box to sleep: the Sleep button next to it in Settings, or a little moon in the corner of its screen, which you switch on there under Screen. Everything is off then, also the microphone and Wi-Fi, so it can't hear you or ring. Tap its screen or press BOOT to wake it. Turning its power off and on does too.

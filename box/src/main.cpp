@@ -2,7 +2,7 @@
 //
 // Each kind of box is a section in platformio.ini. On one without a touch screen, a short press of BOOT is the tap.
 // Tap: talk to boB, or stop him talking. Hold for a second: microphone off or on. Slide up or down: volume.
-// When boB's server has another version, the screen asks whether to update, and only a tap on Update does it.
+// When boB's server has another version, the screen asks whether to update, unless an admin sent it to be loaded right away.
 // A short press of BOOT does the same, in case the touch screen doesn't work.
 // The moon in the corner, if boB's settings show it, puts the box to sleep until it's touched or BOOT is pressed.
 // BOOT button for three seconds: Wi-Fi setup. So does holding the screen for six, but only while there's no connection.
@@ -41,7 +41,7 @@ static Light light;
 static String why;  // the reason for the last start, for the server's log
 
 // From the network to the screen, and taps the other way.
-enum What { BED, LIGHT, TIMER, ONLINE, FACE, STATE, SCENE, END, NOTE, BATTERY, OFFER, PROGRESS };
+enum What { BED, VOLUME, LIGHT, TIMER, ONLINE, FACE, STATE, SCENE, END, NOTE, BATTERY, OFFER, PROGRESS };
 struct News { What what; int n; uint8_t* data; char text[160]; };
 static QueueHandle_t news, taps;
 
@@ -122,7 +122,7 @@ static void update_failed(Client& c) {
 }
 
 static void update_start(Client& c, size_t size) {
-  if (!agreed.exchange(false) || updating) return;  // never without a tap
+  if (!agreed.exchange(false) || updating) return;  // never without a tap, or an admin having said "now"
   updating = true;
   update_size = size; update_have = 0;
   if (!Update.begin(size)) return update_failed(c);
@@ -164,7 +164,7 @@ static void received(Client& c, uint8_t kind, uint8_t* data, size_t size) {
     board::gain(d["gain"] | 4);
     if (unproven.exchange(false)) esp_ota_mark_app_valid_cancel_rollback();  // it works: keep this program
   }
-  else if (t == "offer") tell(OFFER, 0, d["version"] | "");
+  else if (t == "offer") tell(OFFER, d["now"] | false, d["version"] | "");
   else if (t == "update") {
     if (strcmp(d["model"] | MODEL, MODEL)) return;  // another kind of box's program would leave this one dark
     update_start(c, d["size"] | 0);
@@ -177,6 +177,7 @@ static void received(Client& c, uint8_t kind, uint8_t* data, size_t size) {
   else if (t == "timer") tell(TIMER, constrain(d["left"] | 0, 0, 90000000));
   else if (t == "light") tell(LIGHT, constrain(d["bright"] | 100, 1, 100) | (d["show"] | false) << 8 | (d["moon"] | false) << 9, d["idle"] | "");
   else if (t == "sleep") tell(BED);
+  else if (t == "volume") tell(VOLUME, constrain(d["percent"] | 0, 0, 100));
   else if (t == "battery") tell(BATTERY, constrain(d["percent"] | 0, 0, 100));
   else if (t == "end") tell(END, strcmp(d["scene"] | "", "wheel") == 0);
   else if (t == "hush") { hush = sound; while (hush) delay(2); }
@@ -227,7 +228,8 @@ static const char* dial(Client*& client) {  // null if it worked, or what's wron
          code == 404 ? "boB needs updating on the server" : "boB gave a strange answer";
 }
 
-static const char* const TAPS[] = { "tap", "muted", "update", "sleep" };
+static const char* const TAPS[] = { "tap", "muted", "update", "sleep", "volume" };
+static int VOLUME_CHANGED = 4;
 
 static void network_task(void*) {
   static uint8_t incoming[2048];
@@ -258,13 +260,13 @@ static void network_task(void*) {
     while (xQueueReceive(taps, &old, 0)) {}
     connected = true;
     tell(ONLINE, 1);
-    send(*client, 1, snprintf((char*)outgoing + 8, 250, "{\"t\":\"hello\",\"model\":\"" MODEL "\",\"version\":\"%s\",\"updates\":true,\"sleeps\":true,\"touch\":%d,\"why\":\"%s\"}", VERSION, board::touch_points(), why.c_str()));
+    send(*client, 1, snprintf((char*)outgoing + 8, 250, "{\"t\":\"hello\",\"model\":\"" MODEL "\",\"version\":\"%s\",\"updates\":true,\"sleeps\":true,\"volume\":%d,\"touch\":%d,\"why\":\"%s\"}", VERSION, settings.volume, board::touch_points(), why.c_str()));
     uint32_t last_in = millis(), last_ping = millis(), measured = 0;
     bool ok = true;
     while (ok && client->connected()) {
       int tap;
       while (ok && xQueueReceive(taps, &tap, 0)) {
-        size_t n = sprintf((char*)outgoing + 8, "{\"t\":\"%s\"}", TAPS[tap]);
+        size_t n = sprintf((char*)outgoing + 8, "{\"t\":\"%s\",\"percent\":%d}", TAPS[tap], settings.volume);  // the percent is for "volume"
         ok = send(*client, 1, n);
       }
       while (ok && xStreamBufferBytesAvailable(heard) >= PIECE) {
@@ -303,7 +305,7 @@ static void network_task(void*) {
 static uint8_t* showing = nullptr;
 static bool wheel = false, coming_wheel = false;
 static char offered[24] = "";  // the version boB has for us, if it isn't this one
-static bool asking = false;
+static bool asking = false, unattended = false;  // unattended: load it without asking, once nobody needs boB
 static uint32_t asked_at = 0;
 static bool moon = false, bedtime = false;  // the sleep button is shown; it was tapped, and the question is on the screen
 static uint32_t bedtime_at = 0, left_at = 0;
@@ -336,6 +338,12 @@ static void hear_news() {
   News e;
   while (xQueueReceive(news, &e, 0)) switch (e.what) {
     case BED: good_night(); break;
+    case VOLUME:
+      light.used(millis());  // someone is choosing it now
+      settings.volume = e.n; settings.save();
+      board::volume(e.n); picture.volume(e.n);
+      xQueueSend(taps, &VOLUME_CHANGED, 0);
+      break;
     case LIGHT: {
       Light::Idle idle = Light::named(e.text);
       int bright = e.n & 255;
@@ -350,12 +358,16 @@ static void hear_news() {
     case ONLINE:
       picture.online(e.n);
       if (static bool said = false; e.n && !said) { said = true; picture.note(why.indexOf("updated from") >= 0 ? "All updated! I'm boB " VERSION " now" : "boB " VERSION); }
-      if (!e.n) { offered[0] = 0; asking = false; doing = IDLE; talking = false; picture.state(IDLE); picture.end_scene(); picture.offline_note(e.text); }
+      if (!e.n) { offered[0] = 0; asking = unattended = false; doing = IDLE; talking = false; picture.state(IDLE); picture.end_scene(); picture.offline_note(e.text); }
       break;
     case FACE: picture.caption(e.text); picture.face((Face)e.n); break;
     case STATE: doing = (State)e.n; talking = e.n == TALKING; picture.state((State)e.n); if (e.text[0]) picture.note(e.text); break;
     case NOTE: coming_wheel = !strcmp(e.text, "wheel"); break;
-    case OFFER: strlcpy(offered, e.text, sizeof offered); light.used(millis()); asking = true; asked_at = millis(); break;
+    case OFFER: strlcpy(offered, e.text, sizeof offered); 
+      unattended = e.n;
+      if (unattended) { asking = false; break; }
+      light.used(millis()); asking = true; asked_at = millis();
+      break;
     case PROGRESS:
       picture.updating(e.n);
       if (e.n < 0) picture.note("The update didn't work, so I'm still on " VERSION);
@@ -448,7 +460,7 @@ static void fingers() {
   if (millis() - seen < 90) return;  // the screen skips a beat now and then
   down = false;
   int tap = 0, long_press = 1;
-  if (slid) settings.save();
+  if (slid) { settings.save(); xQueueSend(taps, &VOLUME_CHANGED, 0); }
   else if (waking) {}  // that tap was only to see him
   else if (pressed_button(across, start)) {}
   else if (seen - from > 900) {
@@ -516,6 +528,7 @@ void loop() {
   if (connected) alone = start;
   else if (start - alone > 60000 && start - alone < 61000) light.used(start);  // to show what's wrong, unless boB is only restarting
   ask();
+  if (unattended && offered[0] && connected && doing == IDLE && !picture.counting() && !leaving && !bedtime) { unattended = false; update_now(); }
   fingers();
   if (unproven && start > 300000) esp_ota_mark_app_invalid_rollback_and_reboot();  // back to the program that worked
   picture.loud(level);

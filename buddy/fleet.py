@@ -1,6 +1,7 @@
 """Every desk box that has ever connected: which kind it is, its version, and whether it may have this server's version yet.
 
-Nothing is offered to a box until an admin sends it, to one box or to all of them. The box then asks on its own screen.
+Nothing is offered to a box until an admin sends it, to one box or to all of them. The box then asks on its own screen,
+unless the admin said to do it now.
 """
 
 from buddy import VERSION
@@ -8,11 +9,19 @@ from buddy.store import Store
 
 _SCHEMA = """CREATE TABLE IF NOT EXISTS boxes (key INTEGER PRIMARY KEY, model TEXT NOT NULL DEFAULT '', version TEXT NOT NULL DEFAULT '',
   wifi INTEGER NOT NULL DEFAULT 0, sent TEXT NOT NULL DEFAULT '', idle TEXT NOT NULL DEFAULT 'dim-off', bright INTEGER NOT NULL DEFAULT 100,
-  moon INTEGER NOT NULL DEFAULT 0, asleep INTEGER NOT NULL DEFAULT 0)"""
+  moon INTEGER NOT NULL DEFAULT 0, asleep INTEGER NOT NULL DEFAULT 0, push TEXT NOT NULL DEFAULT '')"""
 #: What a screen does when nobody has needed boB for a while, and how bright it is otherwise, in percent. The times are in box/src/light.h.
 IDLE = {"dim-off": "Dim after 10 minutes, off after an hour", "dim": "Only dim, after 10 minutes", "off": "Turn off after 10 minutes", "on": "Stay on"}
 BRIGHT = {100: "Full", 50: "Medium", 20: "Low", 5: "Very low"}
 _EVERYONE = 0  # the row for "all boxes", also those that haven't connected yet
+
+_TRIES = 3
+
+
+def can_push(version: str) -> bool:
+    """Whether a box with this version can update without a tap."""
+    numbers = version.split(".")
+    return all(n.isdigit() for n in numbers) and [int(n) for n in numbers] >= [0, 9, 2, 1]
 
 
 class Fleet:
@@ -26,6 +35,9 @@ class Fleet:
             self._write("ALTER TABLE boxes ADD COLUMN bright INTEGER NOT NULL DEFAULT 100")
         for new in {"moon", "asleep"} - have:  # from before 0.9.1
             self._write(f"ALTER TABLE boxes ADD COLUMN {new} INTEGER NOT NULL DEFAULT 0")
+        if "push" not in have:  # from before 0.9.2.1
+            self._write("ALTER TABLE boxes ADD COLUMN push TEXT NOT NULL DEFAULT ''")
+        self._tries: dict[int, int] = {}
 
     def seen(self, key: int, model: str, version: str, wifi: bool) -> None:
         """A box connected. `wifi`: it can be updated over Wi-Fi."""
@@ -35,6 +47,21 @@ class Fleet:
     def send(self, key: int | None) -> None:
         """This server's version may go to one box, or with None to all."""
         self._write("INSERT INTO boxes (key, sent) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET sent = excluded.sent", _EVERYONE if key is None else key, VERSION)
+
+    def push(self, key: int | None) -> None:
+        """The same, and it needn't ask."""
+        self.send(key)
+        self._tries.clear() if key is None else self._tries.pop(key, None)
+        self._write("UPDATE boxes SET push = ? WHERE key != ? AND ? IN (key, ?)", VERSION, _EVERYONE, _EVERYONE if key is None else key, _EVERYONE)
+
+    def pushed(self, key: int) -> bool:
+        return bool(self._all("SELECT 1 FROM boxes WHERE key = ? AND push = ?", key, VERSION))
+
+    def tried(self, key: int, failed: bool = False) -> None:
+        """It started loading. If that keeps going wrong it asks instead, or it would go on forever."""
+        self._tries[key] = self._tries.get(key, 0) + 1
+        if failed or self._tries[key] >= _TRIES:
+            self._write("UPDATE boxes SET push = '' WHERE key = ?", key)
 
     def sent(self, key: int) -> bool:
         return bool(self._all("SELECT 1 FROM boxes WHERE key IN (?, ?) AND sent = ?", key, _EVERYONE, VERSION))

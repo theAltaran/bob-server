@@ -10,7 +10,8 @@ void Settings::load() {
   p.begin("bob", false);
   wifi = p.getString("wifi", ""); password = p.getString("password", "");
   server = p.getString("server", ""); key = p.getString("key", "");
-  volume = p.getInt("volume", 70); upside_down = p.getBool("turned", false);
+  // Until 0.9.2.1, 70 was as loud as 100 is now: keep it sounding the same.
+  volume = p.isKey("loudness") ? p.getInt("loudness", 100) : min<int>(100, p.getInt("volume", 70) * 10 / 7); upside_down = p.getBool("turned", false);
   p.end();
 }
 
@@ -18,7 +19,7 @@ void Settings::save() const {
   Preferences p;
   p.begin("bob", false);
   p.putString("wifi", wifi); p.putString("password", password); p.putString("server", server); p.putString("key", key);
-  p.putInt("volume", volume); p.putBool("turned", upside_down);
+  p.putInt("loudness", volume); p.putBool("turned", upside_down);
   p.end();
 }
 
@@ -89,7 +90,7 @@ String setup_begin(const Settings& now) {
   web.on("/save", HTTP_POST, save);
   web.onNotFound([] { web.sendHeader("Location", "http://192.168.4.1/"); web.send(302); });
   web.begin();
-  return String("On your phone or PC, join this Wi-Fi:\nboB-setup\npassword:  ") + password + "\n\nThen open  http://192.168.4.1";
+  return String("On your phone or PC, join the Wi-Fi\nboB-setup  with this password:\n\1") + password + "\nThen open this in a browser:\n\1" "192.168.4.1";
 }
 
 bool setup_loop() {

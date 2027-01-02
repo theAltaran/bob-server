@@ -289,7 +289,8 @@ void Picture::draw(Canvas& c, const uint8_t* rings) const {
     for (float y = fit(100, 78); *s && y < HEIGHT; y += fit(30, 25)) {
       const char* end = strchr(s, '\n');
       int n = end ? end - s : strlen(s);
-      c.text(s, n, { WIDTH / 2.f, y }, fit(20, 14.5f), INK);
+      if (*s == 1) { y += fit(14, 9); c.text(s + 1, n - 1, { WIDTH / 2.f, y }, fit(40, 30), TOY); }  // something to type over: big
+      else c.text(s, n, { WIDTH / 2.f, y }, fit(20, 14.5f), INK);
       s += n + (end ? 1 : 0);
     }
     return;

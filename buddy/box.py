@@ -18,6 +18,7 @@ from pathlib import Path
 
 from buddy import VERSION, battery, firmware
 from buddy.ears import RATE
+from buddy.fleet import can_push
 
 log = logging.getLogger("buddy.box")
 
@@ -45,6 +46,7 @@ class Box:
         self._offered = False
         self.sleeps = False  # whether its program knows how to
         self._gone = False  # to sleep
+        self.volume: int | None = None  # in percent, once it says. The box keeps it, as it can be changed there too
         self._listener = hub.wake.listener() if hub.wake and hub.ears else None
         self._before: deque[bytes] = deque(maxlen=_BEFORE)
         self._take: dict | None = None  # what is being said to boB right now
@@ -94,6 +96,13 @@ class Box:
         """Its screen's light. `show`: someone is choosing it now, so it should light up."""
         await self._tell("light", **self._hub.fleet.light(self.key), show=show)
 
+    async def set_volume(self, percent: int) -> None:
+        """And let it be heard, unless it's busy."""
+        self.volume = percent
+        await self._tell("volume", percent=percent)
+        if self._state == "idle":
+            await self._send(_BINARY, b"A" + _ding())
+
     async def sleep(self) -> None:
         await self._tell("sleep")
 
@@ -134,6 +143,7 @@ class Box:
             log.info("%s is a %s, version %s, last started because: %s%s", self._who.device, self._model or "box", self.version, str(told.get("why"))[:60],
                      ". Its touch screen isn't answering" if told.get("touch") == 0 else "")
             self.sleeps = told.get("sleeps") is True
+            self.volume = _percent(told.get("volume"))
             self._hub.fleet.seen(self.key, self._model, self.version, told.get("updates") is True)
             if self.version != VERSION:
                 log.warning("%s has version %s, but the server has %s. They should match", self._who.device, self.version, VERSION)
@@ -144,7 +154,8 @@ class Box:
             self._hub.tell_box(self.key)
         if what == "battery" and type(told.get("mv")) is int and 0 <= told["mv"] <= 6000:
             self._hub.measured(self._who, told["mv"])
-        if what == "update" and self._offered and self._state != "updating":  # someone tapped Update on it
+        if what == "update" and self._offered and self._state != "updating":  # someone tapped Update on it, or it needn't ask
+            self._hub.fleet.tried(self.key)
             for job in filter(None, (self._job, self._claiming)):
                 job.cancel()
             self._take, self._state = None, "updating"
@@ -152,8 +163,12 @@ class Box:
             self._hub.tell_box(self.key)
         if what == "failed" and self._state == "updating":
             log.warning("%s could not update: %s", self._who.device, str(told.get("why"))[:100])
+            self._hub.fleet.tried(self.key, failed=True)
             self._job.cancel()
             await self._set("idle")
+            self._hub.tell_box(self.key)
+        if what == "volume" and _percent(told.get("percent")) is not None:  # someone slid a finger on it
+            self.volume = told["percent"]
             self._hub.tell_box(self.key)
         if what == "sleep":  # its button, or ours in Settings. It stays away until someone touches it
             log.info("%s went to sleep", self._who.device)
@@ -209,8 +224,13 @@ class Box:
             await self._finish()
 
     async def offer(self) -> None:
-        """Ask on its screen whether to update, once an admin has sent this version to it."""
-        if self.updates and not self._offered and self._hub.fleet.sent(self.key):
+        """Ask on its screen whether to update, once an admin has sent this version to it. Or to just do it, if they said so."""
+        if not self.updates or self.updating or not self._hub.fleet.sent(self.key):
+            return
+        if can_push(self.version) and self._hub.fleet.pushed(self.key):
+            self._offered = True
+            await self._tell("offer", version=VERSION, now=True)  # it waits until nobody needs it
+        elif not self._offered:
             self._offered = True
             await self._tell("offer", version=VERSION)
 
@@ -458,6 +478,10 @@ def _version(told: object) -> str:
     """What a box says it is. Up to 0.6 they counted 2, 3, 4..., and the very first said nothing."""
     text = told if isinstance(told, str) and re.fullmatch(r"[\w.-]{1,20}", told, re.ASCII) else "1"
     return f"0.{text}" if text.isdigit() else text
+
+
+def _percent(told: object) -> int | None:
+    return told if type(told) is int and 0 <= told <= 100 else None
 
 
 def _quietly(work) -> asyncio.Task:

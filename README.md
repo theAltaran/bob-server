@@ -91,7 +91,7 @@ What goes into the 2.8" one:
 4. If you're using weights, put them in the bottom. They're metal: keep them from touching the board, and away from its Wi-Fi antenna.
 5. Clip the back on.
 
-The case only fits the 2.8" display. boB runs on the 3.5" one (FNK0104N) too, but that needs a different case. The 2.8" program is new and hasn't been tried on a real board yet.
+The case only fits the 2.8" display. boB runs on the 3.5" one (FNK0104N) too, but that needs a different case.
 
 ## More about how it works
 

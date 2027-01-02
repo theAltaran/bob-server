@@ -132,7 +132,8 @@ static bool codec(uint8_t reg, uint8_t value) {
   return Wire.endTransmission() == 0;
 }
 
-void volume(int percent) { codec(0x32, percent <= 0 ? 0 : min(percent, 100) * 256 / 100 - 1); }
+static const int LOUDEST = 70;  // percent of what the chip can do, at full volume. More is too much for these speakers
+void volume(int percent) { codec(0x32, percent <= 0 ? 0 : max(1, min(percent, 100) * LOUDEST * 256 / 10000 - 1)); }
 void gain(int steps) { codec(0x16, constrain(steps, 0, 7)); }
 void amplifier(bool on) { digitalWrite(AMP, on ? LOW : HIGH); }
 

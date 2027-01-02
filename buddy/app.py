@@ -25,7 +25,7 @@ from buddy import voice as voices
 from buddy import wake as waking
 from buddy.accounts import Accounts, Refused, Who
 from buddy.brain import Brain, BrainError
-from buddy.fleet import BRIGHT, IDLE, Fleet
+from buddy.fleet import BRIGHT, Fleet, IDLE, can_push
 from buddy.floor import Floor
 from buddy.guard import Guard
 from buddy.home import Home, connected, protected, tidy_address
@@ -402,18 +402,19 @@ class Hub:
     def boxes_known(self) -> list[dict]:
         """What Settings shows of every box. "update" says how it stands with this server's version:
         "" has it, usb: too old for Wi-Fi, none: no program for this kind, ready: not sent yet, queued: sent, but it's off,
-        asking: the question is on its screen, updating."""
+        asking: the question is on its screen, pushing: it will by itself, as soon as it can, updating."""
         live = {b.key: b for b in self.boxes}
         out = []
         for row in self.fleet.boxes():
             box = live.get(row["id"])
             sent = self.fleet.sent(row["id"])
             update = ("" if row["version"] == VERSION else "usb" if not row["wifi"] else "none" if not firmware.exists(row["model"])
-                      else "updating" if box and box.updating else "ready" if not sent else "asking" if box else "queued")
+                      else "updating" if box and box.updating else "ready" if not sent
+                      else "pushing" if can_push(row["version"]) and self.fleet.pushed(row["id"]) else "asking" if box else "queued")
             out.append({"id": row["id"], "user": row["user"], "owner": row["owner"], "name": row["name"], "version": row["version"],
                         "model": firmware.MODELS.get(row["model"], row["model"] or "Unknown kind"), "on": box is not None,
-                        "battery": self.battery(row["id"]), "update": update, "idle": row["idle"], "bright": row["bright"],
-                        "moon": bool(row["moon"]), "asleep": bool(row["asleep"]) and box is None, "sleeps": box is not None and box.sleeps})
+                        "battery": self.battery(row["id"]), "update": update, "pushes": can_push(row["version"]), "idle": row["idle"], "bright": row["bright"],
+                        "moon": bool(row["moon"]), "asleep": bool(row["asleep"]) and box is None, "sleeps": box is not None and box.sleeps, "volume": box and box.volume})
         return out
 
     def tell_box(self, key: int) -> None:
@@ -443,6 +444,23 @@ class Hub:
         self.changed(who.user)
         self.tell_box(key)
 
+    async def set_volume(self, who: Who, key: int, percent: int) -> None:
+        """Of one of someone's own boxes. It has to be on."""
+        if not any(b["id"] == key and b["user"] == who.user for b in self.fleet.boxes()):
+            raise Refused(404, "I don't know that box.")
+        if not 0 <= percent <= 100:
+            raise Refused(400, "Pick something from 0 to 100.")
+        box = next((b for b in self.boxes if b.key == key), None)
+        if box is None:
+            raise Refused(409, "That box is off, asleep or out of reach.")
+        if box.volume is None:
+            raise Refused(409, "That box needs its update first.")
+        try:
+            await box.set_volume(percent)
+        except OSError:
+            raise Refused(409, "That box just went out of reach.") from None
+        self.tell_box(key)
+
     async def sleep_box(self, who: Who, key: int) -> None:
         """Until someone touches it. It says when it's going: see box.py."""
         if not any(b["id"] == key and b["user"] == who.user for b in self.fleet.boxes()):
@@ -459,13 +477,16 @@ class Hub:
         except OSError:
             raise Refused(409, "That box just went out of reach.") from None
 
-    async def send_update(self, who: Who, key: int | None) -> None:
-        """Let one box, or with None every box, have this server's version. Each still asks on its screen first."""
+    async def send_update(self, who: Who, key: int | None, now: bool = False) -> None:
+        """Let one box, or with None every box, have this server's version. Each asks on its screen first, or with `now` just does it."""
         if not who.admin:
             raise Refused(403, "Only an admin can do that.")
-        if key is not None and not any(b["id"] == key for b in self.fleet.boxes()):
+        box = next((b for b in self.fleet.boxes() if b["id"] == key), None)
+        if key is not None and box is None:
             raise Refused(404, "I don't know that box.")
-        self.fleet.send(key)
+        if now and box and not can_push(box["version"]):
+            raise Refused(409, "That box still needs a tap on its screen for this one.")
+        (self.fleet.push if now else self.fleet.send)(key)
         for box in list(self.boxes):
             try:
                 await box.offer()
